@@ -1060,6 +1060,16 @@ test("filters instructions by lifecycle event and allows one finish pass per tur
 	const regular = { entryId: randomUUID(), expectedRevision: 0, body: "Default behavior.", permanent: false };
 	const timed = { ...regular, entryId: randomUUID(), body: "Check readiness and clean this build." };
 	service.saveInstructionEntry(sessionScope, regular);
+	for (const source of ["startup", "resume"]) {
+		const start = hook("SessionStart", { source });
+		expect(start).toMatchObject({
+			hookSpecificOutput: {
+				hookEventName: "SessionStart",
+				additionalContext: expect.stringContaining(`scope=${sessionScope}`),
+			},
+		});
+		expect(JSON.stringify(start)).not.toContain("session_tasks_instructions");
+	}
 	service.saveInstructionEntry(sessionScope, { ...timed, moments: ["start", "finish"] });
 	const ids = (moment: "start" | "turn" | "finish", board = sessionScope) =>
 		service.listInstructionEntries(board, false, false, moment).map(({ id }) => id);

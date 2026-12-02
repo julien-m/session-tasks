@@ -40,7 +40,9 @@ try {
 	assert.ok(Array.isArray(projects.structuredContent.projects));
 	const opener = catalog.tools.find((tool) => tool.name === "open_session_tasks");
 	assert.ok(opener?._meta.ui.resourceUri);
-	assert.deepEqual(opener._meta.ui.visibility, ["app"]);
+	assert.deepEqual(opener._meta.ui.visibility, ["model", "app"]);
+	const saveView = catalog.tools.find((tool) => tool.name === "task_panel_save_view");
+	assert.deepEqual(saveView?._meta.ui.visibility, ["app"]);
 	assert.deepEqual(opener._meta["openai/ui"].entrypoints, [{ type: "thread" }]);
 	assert.match(opener.icons?.[0]?.src ?? "", /^data:image\/png;base64,/);
 	const { version } = await (await fetch(new URL("/health", endpoint))).json();

@@ -64,11 +64,14 @@ export function taskHook(service: TaskService, input: unknown): object {
 		return {};
 	const scope = service.bind(event.session_id);
 	if (event.hook_event_name === "SessionStart") {
-		if (!service.listInstructionEntries(scope, false, false, "start").length) return {};
+		const hasStartupInstructions = service.listInstructionEntries(scope, false, false, "start").length > 0;
+		const board = `Session Tasks board scope=${scope}. This is the exact board for the current chat.`;
 		return {
 			hookSpecificOutput: {
 				hookEventName: "SessionStart",
-				additionalContext: `At session start, read session_tasks_instructions with scope=${scope} and moment="start". Apply those instructions once during startup, under the usual authorization rules. If the same instruction also applies to this turn, act on it only once at the beginning of this turn.`,
+				additionalContext: hasStartupInstructions
+					? `${board} At session start, read session_tasks_instructions with scope=${scope} and moment="start". Apply those instructions once during startup, under the usual authorization rules. If the same instruction also applies to this turn, act on it only once at the beginning of this turn.`
+					: board,
 			},
 		};
 	}

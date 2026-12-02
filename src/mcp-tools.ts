@@ -357,18 +357,22 @@ export function createTaskMcp(
 
 	const openTool = {
 		title: "Session Tasks",
-		description: "Manual panel entry for the current chat in the Codex tab picker.",
+		description:
+			"Open the Session Tasks board for this chat when explicitly requested. Use the exact scope supplied by the Session Tasks hook.",
 		inputSchema: z.object({ scope: id.optional() }),
 		annotations: annotations(true),
 		icons,
-		_meta: { ui: uiMeta, "openai/ui": { entrypoints: [{ type: "thread" }] } },
+		_meta: {
+			ui: { resourceUri, visibility: ["model", "app"] },
+			"openai/ui": { entrypoints: [{ type: "thread" }] },
+		},
 	};
 	registerAppTool(
 		server,
 		"open_session_tasks",
 		openTool,
 		protection(({ scope }: { scope?: string | undefined }, context) => {
-			const binding = scope ?? desktopBinding(context);
+			const binding = desktopBinding(context) ?? scope;
 			if (!binding) return result({ bindingRequired: true }, false);
 			service.list(binding);
 			return { ...result({ openingRequested: true }, true), _meta: { binding } };
