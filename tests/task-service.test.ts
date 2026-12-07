@@ -1,6 +1,6 @@
 /** Verifies the task invariants on the actual SQLite driver. */
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1073,6 +1073,48 @@ test("migrates old instructions and resolves project membership from the local C
 	expect(database.prepare("PRAGMA index_list(instruction_entry)").all()).toEqual(
 		expect.arrayContaining([expect.objectContaining({ name: "instruction_entry_project" })]),
 	);
+});
+
+test("resolves registered project roots before project chats exist and rejects overlapping identities", () => {
+	const directory = mkdtempSync(join(tmpdir(), "session-tasks-roots-"));
+	resources.push(() => rmSync(directory, { recursive: true, force: true }));
+	const parent = join(directory, "parent");
+	const nested = join(parent, "nested");
+	const alias = join(directory, "alias");
+	const unrelated = join(directory, "parent-unrelated");
+	mkdirSync(nested, { recursive: true });
+	mkdirSync(unrelated);
+	symlinkSync(nested, alias);
+	const path = join(directory, "state.sqlite");
+	const db = new DatabaseSync(path);
+	resources.push(() => db.close());
+	db.exec(`CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT, position INTEGER);
+		CREATE TABLE project_roots(project_id TEXT, path TEXT, position INTEGER);
+		CREATE TABLE threads(id TEXT PRIMARY KEY, cwd TEXT, project_id TEXT);`);
+	const outerId = randomUUID();
+	const innerId = randomUUID();
+	const otherId = randomUUID();
+	const thread = randomUUID();
+	const project = db.prepare("INSERT INTO projects VALUES (?,?,?)");
+	project.run(outerId, "Outer", 0);
+	project.run(innerId, "Inner", 1);
+	project.run(otherId, "Other", 2);
+	const register = db.prepare("INSERT INTO project_roots VALUES (?,?,?)");
+	register.run(outerId, parent, 0);
+	const projects = localCodexProjects(path);
+	expect(projects.projectsForRoot(alias).map(({ id }) => id)).toEqual([outerId]);
+	register.run(innerId, nested, 0);
+	expect(projects.projectsForRoot(alias).map(({ id }) => id)).toEqual([innerId]);
+	expect(projects.projectsForRoot(unrelated)).toEqual([]);
+	db.prepare("INSERT INTO threads VALUES (?,?,NULL)").run(thread, alias);
+	expect(projects.forThread(thread)).toBe(innerId);
+	register.run(otherId, alias, 1);
+	expect(projects.forThread(thread)).toBe(innerId);
+	db.prepare("UPDATE project_roots SET position=0 WHERE project_id=?").run(otherId);
+	expect(projects.projectsForRoot(nested).map(({ id }) => id)).toEqual([innerId, otherId]);
+	expect(projects.forThread(thread)).toBeUndefined();
+	db.prepare("UPDATE threads SET project_id=? WHERE id=?").run(outerId, thread);
+	expect(projects.forThread(thread)).toBe(outerId);
 });
 
 test("applies a project instruction only to current members, including after a chat moves", () => {
