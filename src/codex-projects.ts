@@ -11,7 +11,8 @@ export interface CodexProjects {
 }
 
 export interface LocalCodexProjects extends CodexProjects {
-	projectsForRoot(root: string): InstructionProject[];
+	/** Returns the closest matches, or undefined when the root or registry cannot be read. */
+	projectsForRoot(root: string): InstructionProject[] | undefined;
 }
 
 interface RootAssignments {
@@ -46,10 +47,13 @@ export function localCodexProjects(
 		}
 	}
 
-	function projectsForRoot(root: string): InstructionProject[] {
+	function projectsForRoot(root: string): InstructionProject[] | undefined {
 		const canonical = existingDirectory(root);
-		if (!canonical) return [];
+		if (!canonical) return undefined;
 		return read((db) => {
+			// Older Codex registries have no declared roots and can still use explicit links.
+			if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='project_roots'").get())
+				return [];
 			const projectsByRoot = new Map<string, RootAssignments>();
 			for (const row of db
 				.prepare(`SELECT p.id,p.name,r.path,r.position FROM project_roots r
@@ -71,7 +75,7 @@ export function localCodexProjects(
 				if (parent === directory) return [];
 				directory = parent;
 			}
-		}, []);
+		}, undefined);
 	}
 
 	return {
@@ -101,7 +105,7 @@ export function localCodexProjects(
 			}, undefined);
 			if (threadProject?.id) return threadProject.id;
 			const candidates = threadProject?.root ? projectsForRoot(threadProject.root) : [];
-			return candidates.length === 1 ? candidates[0]?.id : undefined;
+			return candidates?.length === 1 ? candidates[0]?.id : undefined;
 		},
 	};
 }

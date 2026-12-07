@@ -1102,18 +1102,20 @@ test("resolves registered project roots before project chats exist and rejects o
 	const register = db.prepare("INSERT INTO project_roots VALUES (?,?,?)");
 	register.run(outerId, parent, 0);
 	const projects = localCodexProjects(path);
-	expect(projects.projectsForRoot(alias).map(({ id }) => id)).toEqual([outerId]);
+	expect(projects.projectsForRoot(alias)?.map(({ id }) => id)).toEqual([outerId]);
 	register.run(innerId, nested, 0);
-	expect(projects.projectsForRoot(alias).map(({ id }) => id)).toEqual([innerId]);
+	expect(projects.projectsForRoot(alias)?.map(({ id }) => id)).toEqual([innerId]);
 	expect(projects.projectsForRoot(unrelated)).toEqual([]);
 	db.prepare("INSERT INTO threads VALUES (?,?,NULL)").run(thread, alias);
 	expect(projects.forThread(thread)).toBe(innerId);
 	register.run(otherId, alias, 1);
 	expect(projects.forThread(thread)).toBe(innerId);
 	db.prepare("UPDATE project_roots SET position=0 WHERE project_id=?").run(otherId);
-	expect(projects.projectsForRoot(nested).map(({ id }) => id)).toEqual([innerId, otherId]);
+	expect(projects.projectsForRoot(nested)?.map(({ id }) => id)).toEqual([innerId, otherId]);
 	expect(projects.forThread(thread)).toBeUndefined();
 	db.prepare("UPDATE threads SET project_id=? WHERE id=?").run(outerId, thread);
+	db.exec("ALTER TABLE project_roots RENAME COLUMN path TO unavailable_path");
+	expect(projects.projectsForRoot(nested)).toBeUndefined();
 	expect(projects.forThread(thread)).toBe(outerId);
 });
 
