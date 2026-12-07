@@ -39,6 +39,8 @@ const resumeWork =
 	"Check the Session Tasks list. Read all unread comments, notes, and edits from the user. Reopen a task if the feedback calls for more work, and acknowledge each update after reviewing it. Complete the tasks one at a time, in list order. Verify and record each result. Check the list again after each task. Continue until no tasks or unread updates remain.";
 const workBoundaries =
 	"Run only authorized work. Honor explicit user pauses, cancellations, and approval requirements.";
+const stopContinuation =
+	"This is an internal check in the current turn. Do not send a chat message about this check or its status. Resume any unfinished authorized work directly after the check. When done, give the user only a result or blocker they still need. If there is nothing new to report, end silently.";
 const registrationIsNotExecution = "Registering or listing tasks preserves earlier execution requests.";
 const commentTools =
 	"Review comments with session_tasks_comment_notifications. Use session_tasks_edit to add requested follow-up to the existing task. Acknowledge comments by ordinal.";
@@ -85,12 +87,18 @@ export function taskHook(service: TaskService, input: unknown): object {
 				return {};
 			return {
 				decision: "block",
-				reason: `Before closing this turn, read session_tasks_instructions with scope=${scope} and moment="finish". Apply the relevant finish instructions once, then finish. ${workBoundaries}`,
+				reason: `Before closing this turn, read session_tasks_instructions with scope=${scope} and moment="finish". Apply the relevant finish instructions once. ${stopContinuation} ${workBoundaries}`,
 			};
 		}
 		return {
 			decision: "block",
-			reason: [`Session Tasks scope=${scope}.`, resumeWork, workBoundaries, pendingReview(pending)]
+			reason: [
+				`Session Tasks scope=${scope}.`,
+				stopContinuation,
+				resumeWork,
+				workBoundaries,
+				pendingReview(pending),
+			]
 				.filter(Boolean)
 				.join(" "),
 		};
@@ -136,7 +144,7 @@ export function taskHook(service: TaskService, input: unknown): object {
 				...(!resuming && !isMcpMessage && !quickAction
 					? [
 							"Follow the order returned by session_tasks_list. Claim and finish one task before taking the next.",
-							"Check session_tasks_list after each task and before ending.",
+							"Check session_tasks_list after each task and before sending the final answer. Make these checks silently.",
 							registrationIsNotExecution,
 						]
 					: []),

@@ -143,6 +143,8 @@ test("the Stop hook checks newly queued work and unread comments during its cont
 	});
 	expect(JSON.stringify(firstStop)).toContain("Continue until no tasks or unread updates remain.");
 	expect(JSON.stringify(firstStop)).toContain("Honor explicit user pauses");
+	expect(JSON.stringify(firstStop)).toContain("Resume any unfinished authorized work");
+	expect(JSON.stringify(firstStop)).toContain("Do not send a chat message about this check");
 	add("Other chat", other);
 	expect(stop(true)).toEqual({});
 	add("New task during the stop review");
@@ -1167,7 +1169,7 @@ test("filters instructions by lifecycle event and allows one finish pass per tur
 	expect(hook("SessionStart", { source: "compact" })).toEqual({});
 	expect(hook("Stop")).toMatchObject({
 		decision: "block",
-		reason: expect.stringContaining('moment="finish"'),
+		reason: expect.stringMatching(/moment="finish".*Do not send a chat message about this check/u),
 	});
 	expect(hook("Stop", { stop_hook_active: true })).toEqual({});
 	const firstTurn = randomUUID();
