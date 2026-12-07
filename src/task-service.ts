@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { CodexProjects } from "./codex-projects.ts";
 import {
 	type Actor,
+	type ApplicableInstruction,
 	appendContextText,
 	type BoardFilter,
 	type BoardInstructions,
@@ -12,10 +13,13 @@ import {
 	commentBody,
 	commentContent,
 	type InstructionChanges,
+	type InstructionEntry,
+	type InstructionEntryEdit,
 	type InstructionEntryWrite,
 	type InstructionMoment,
 	type InstructionTarget,
 	instructionChanges,
+	instructionEntryEdit,
 	instructionEntryWrite,
 	instructionTargets,
 	MAX_FILE_BYTES,
@@ -215,6 +219,18 @@ export class TaskService {
 
 	listInstructionLibrary(scope: string): PresentedInstruction[] {
 		return this.store.listInstructionEntries(scope, true, undefined, true, true);
+	}
+
+	/** Resolves an instruction using the board's actual project and chat membership. */
+	getApplicableInstruction(scope: string, entryId: InstructionEntry["id"]): ApplicableInstruction {
+		return this.store.getApplicableInstruction(scope, entryId, this.instructionProjectForScope(scope));
+	}
+
+	/** Applies a body-only, revision-checked edit with the chat's current access. */
+	editInstructionBody(scope: string, input: InstructionEntryEdit): ApplicableInstruction {
+		const checked = instructionEntryEdit.safeParse(input);
+		if (!checked.success) throw new TaskError("invalid_context");
+		return this.store.editInstructionBody(scope, checked.data, this.instructionProjectForScope(scope));
 	}
 
 	instructionProjectForScope(scope: string): string | undefined {

@@ -122,11 +122,21 @@ export const instructionTargets = z
 	.refine(distinctInstructionTargets)
 	.refine((values) => values.length === 1 || values.every((target) => target.kind !== "projects_except"));
 
+export const instructionEntryBody = boardInstructionsBody.refine((body) => Boolean(body.trim()));
+
+export const instructionEntryEdit = z.strictObject({
+	entryId: instructionEntryId,
+	expectedRevision: instructionDocument.shape.revision.positive(),
+	expectedAudienceRevision: z.hash("sha256"),
+	body: instructionEntryBody,
+});
+export type InstructionEntryEdit = z.infer<typeof instructionEntryEdit>;
+
 export const instructionEntryWrite = z
 	.object({
 		entryId: instructionEntryId,
 		expectedRevision: instructionDocument.shape.revision,
-		body: boardInstructionsBody.refine((body) => Boolean(body.trim())),
+		body: instructionEntryBody,
 		permanent: z.boolean(),
 		projectId: instructionProjectId.optional(),
 		targets: instructionTargets.optional(),
@@ -241,6 +251,10 @@ export interface PresentedInstruction extends InstructionEntry {
 	reformulation?: Reformulation;
 	reformulationPending?: boolean;
 	reformulationFailed?: boolean;
+}
+
+export interface ApplicableInstruction extends PresentedInstruction {
+	audienceRevision: string;
 }
 
 export interface Task extends Revision {

@@ -918,6 +918,91 @@ test("does not revive an older optimization when editing the scope of new instru
 	expect(moved.reformulation).toBeUndefined();
 });
 
+test("edits one applicable instruction in place and preserves its complete audience and timing", () => {
+	const { service, scope } = harness();
+	const other = service.bind(randomUUID());
+	const entryId = randomUUID();
+	const first = service.saveInstructionEntry(scope, {
+		entryId,
+		expectedRevision: 0,
+		body: "Check the result.",
+		permanent: false,
+		targets: [{ kind: "global" }, { kind: "chat" }],
+		moments: ["start", "finish"],
+	});
+	const count = service.listInstructionLibrary(scope).length;
+	const initial = service.getApplicableInstruction(other, entryId);
+	const body = `${initial.body}\n\nRecord the evidence.`;
+	const edit = {
+		entryId,
+		expectedRevision: first.revision,
+		expectedAudienceRevision: initial.audienceRevision,
+		body,
+	};
+	const edited = service.editInstructionBody(other, edit);
+	expect(edited).toEqual({ ...initial, revision: first.revision + 1, body });
+	expect(service.getApplicableInstruction(scope, entryId)).toMatchObject({
+		id: entryId,
+		body,
+		revision: edited.revision,
+		bindings: first.bindings,
+	});
+	expect(service.listInstructionEntries(other, false, false, "start").map(({ id }) => id)).toEqual([entryId]);
+	expect(service.listInstructionEntries(other)).toEqual([]);
+	expect(service.listInstructionEntries(other, false, false, "finish").map(({ id }) => id)).toEqual([
+		entryId,
+	]);
+	expect(() => service.editInstructionBody(other, edit)).toThrow("conflict");
+	expect(service.editInstructionBody(other, { ...edit, expectedRevision: edited.revision })).toEqual(edited);
+	expect(() => service.editInstructionBody(other, { ...edit, expectedRevision: 0 })).toThrow(
+		"invalid_context",
+	);
+	expect(() => service.editInstructionBody(other, { ...edit, entryId: randomUUID() })).toThrow("not_found");
+	expect(service.listInstructionLibrary(scope)).toHaveLength(count);
+});
+
+test("limits chat edits to visible instructions and retains legacy document identity", () => {
+	const { service, scope } = harness();
+	const other = service.bind(randomUUID());
+	const saved = service.saveInstructionEntry(scope, {
+		entryId: randomUUID(),
+		expectedRevision: 0,
+		body: "Local instruction.",
+		permanent: false,
+	});
+	const body = "Revised instruction.";
+	const local = service.getApplicableInstruction(scope, saved.id);
+	const localEdit = {
+		entryId: local.id,
+		expectedRevision: local.revision,
+		expectedAudienceRevision: local.audienceRevision,
+		body,
+	};
+	expect(() => service.getApplicableInstruction(other, saved.id)).toThrow("not_found");
+	expect(() => service.editInstructionBody(other, localEdit)).toThrow("not_found");
+	service.setInstructionBindings(scope, local.id, local.revision, [{ kind: "global" }], true);
+	expect(service.getApplicableInstruction(scope, local.id).revision).toBe(local.revision);
+	expect(() => service.editInstructionBody(scope, localEdit)).toThrow("conflict");
+	expect(service.getApplicableInstruction(other, local.id).body).toBe(local.body);
+	const legacy = service.saveInstructions(scope, { permanent: { revision: 0, body: "Legacy instruction." } });
+	const before = service.getApplicableInstruction(other, "permanent");
+	const edit = {
+		entryId: before.id,
+		expectedRevision: legacy.permanent.revision,
+		expectedAudienceRevision: before.audienceRevision,
+		body,
+	};
+	const edited = service.editInstructionBody(other, edit);
+	expect(edited).toEqual({ ...before, body, revision: before.revision + 1 });
+	expect(service.readInstructions(scope).permanent).toEqual({ body, revision: edited.revision });
+	expect(
+		service
+			.listInstructionLibrary(scope)
+			.map(({ id }) => id)
+			.sort(),
+	).toEqual([saved.id, before.id].sort());
+});
+
 test("allows replacing a scope assembled from several batches of project bindings", () => {
 	const previous = Array.from({ length: MAX_INSTRUCTION_TARGETS + 1 }, () => ({
 		kind: "project" as const,

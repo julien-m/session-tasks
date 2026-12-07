@@ -25,6 +25,7 @@ import {
 	type InstructionEntryWrite,
 	id,
 	instructionChanges,
+	instructionEntryEdit,
 	instructionEntryId,
 	instructionEntryWrite,
 	instructionMoment,
@@ -83,6 +84,11 @@ const createInstruction = scoped.extend({
 	moments: instructionEntryWrite.shape.moments,
 	locale: instructionLocale.describe("Language for the generated title and formatted text."),
 });
+const readInstruction = z.strictObject({ scope: id.optional(), entryId: instructionEntryId });
+const editInstruction = instructionEntryEdit.extend({
+	scope: id.optional(),
+	locale: instructionLocale.describe("Language for the generated title and formatted text."),
+});
 const localUi = { csp: { connectDomains: [], resourceDomains: [] } };
 const imageTypes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const annotations = (readOnlyHint: boolean, destructiveHint = false) => ({
@@ -136,12 +142,19 @@ export function createTaskMcp(
 		const metadata = desktopThreadMetadata.safeParse(context.mcpReq._meta);
 		return metadata.success ? service.bind(metadata.data.threadId) : undefined;
 	};
+	const instructionScope = (scope: string | undefined, context: ServerContext): string => {
+		const desktopScope = desktopBinding(context);
+		if (desktopScope && scope && desktopScope !== scope) throw new TaskError("invalid_scope");
+		const binding = desktopScope ?? scope;
+		if (!binding) throw new TaskError("invalid_scope");
+		return binding;
+	};
 	const agent = <T>(
 		name: string,
 		description: string,
 		inputSchema: z.ZodType<T>,
 		readOnly: boolean,
-		action: (args: T) => CallToolResult,
+		action: (args: T, context: ServerContext) => CallToolResult,
 	) => {
 		server.registerTool(
 			name,
@@ -496,6 +509,37 @@ export function createTaskMcp(
 				{ projects: service.listInstructionProjects(scope).map(({ id, name }) => ({ id, name })) },
 				true,
 			),
+	);
+	agent(
+		"session_tasks_get_instruction",
+		"Read one saved instruction by ID for an explicitly requested edit. Use the host chat binding or the exact scope supplied by the Session Tasks hook. Returns the original text, current revision, audienceRevision, assignments and application moments if the instruction applies to this chat. Omitted moments mean each turn.",
+		readInstruction,
+		true,
+		({ scope, entryId }, context) =>
+			result(
+				{ instruction: service.getApplicableInstruction(instructionScope(scope, context), entryId) },
+				true,
+			),
+	);
+	agent(
+		"session_tasks_edit_instruction",
+		"Edit the original text of one saved instruction only when the user explicitly requests it in chat. First use session_tasks_get_instruction and pass its revision and audienceRevision as expectedRevision and expectedAudienceRevision. Supply the complete revised text, preserving everything outside the requested change. Assignments and application moments are preserved. On conflict, reread and reconcile before retrying. Use the host chat binding or the exact scope from the Session Tasks hook.",
+		editInstruction,
+		false,
+		({ scope, locale, ...input }, context) => {
+			const binding = instructionScope(scope, context);
+			const instruction = service.editInstructionBody(binding, input);
+			if (instruction.id !== "chat" && instruction.id !== "permanent" && !instruction.reformulation) {
+				scheduleReformulation(
+					instruction,
+					locale,
+					(generated) =>
+						service.saveInstructionReformulation(binding, instruction.id, instruction.revision, generated),
+					"instruction",
+				);
+			}
+			return result({ instruction }, true);
+		},
 	);
 	agent(
 		"session_tasks_add_instruction",

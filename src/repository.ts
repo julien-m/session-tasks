@@ -6,6 +6,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { z } from "zod";
 import {
 	type Actor,
+	type ApplicableInstruction,
 	type Attachment,
 	type BoardFilter,
 	type BoardInstructions,
@@ -15,6 +16,7 @@ import {
 	type InstructionBinding,
 	type InstructionChanges,
 	type InstructionEntry,
+	type InstructionEntryEdit,
 	type InstructionEntryWrite,
 	type InstructionMoment,
 	type InstructionTarget,
@@ -283,7 +285,11 @@ export class TaskRepository {
 
 	/** Serializes competing writers and rolls back the entire mutation on failure. */
 	write<T>(run: () => T): T {
-		this.database.exec("BEGIN IMMEDIATE");
+		return this.transaction("BEGIN IMMEDIATE", run);
+	}
+
+	private transaction<T>(begin: "BEGIN" | "BEGIN IMMEDIATE", run: () => T): T {
+		this.database.exec(begin);
 		try {
 			const result = run();
 			this.database.exec("COMMIT");
@@ -544,6 +550,7 @@ export class TaskRepository {
 		manageProjects = false,
 		library = false,
 		moment?: InstructionMoment,
+		entryId?: InstructionEntry["id"],
 	): PresentedInstruction[] {
 		this.assertScope(scope);
 		const formatColumns = presented ? "f.title,f.body formattedBody" : "NULL title,NULL formattedBody";
@@ -575,7 +582,7 @@ export class TaskRepository {
 						))
 					)
 				))
-			) WHERE $moment IS NULL OR (moments & $moment)<>0
+			) WHERE ($moment IS NULL OR (moments & $moment)<>0) AND ($entryId IS NULL OR id=$entryId)
 			ORDER BY CASE WHEN $library=1 AND createdAt IS NULL THEN 1 ELSE 0 END,
 				CASE WHEN $library=1 THEN -ordinal ELSE ordinal END`)
 			.all({
@@ -585,6 +592,7 @@ export class TaskRepository {
 				$manageProjects: Number(manageProjects),
 				$turn: instructionMomentFlags.turn,
 				$moment: moment ? instructionMomentFlags[moment] : null,
+				$entryId: entryId ?? null,
 			}) as unknown as Array<
 			Omit<InstructionEntry, "permanent" | "projectId" | "createdAt" | "moments"> & {
 				permanent: 0 | 1;
@@ -606,7 +614,7 @@ export class TaskRepository {
 						),
 					}
 				: {}),
-			...(library
+			...(library || entryId
 				? {
 						bindings: this.instructionBindings(scope, entry.id),
 						...(createdAt !== null ? { createdAt } : {}),
@@ -614,6 +622,62 @@ export class TaskRepository {
 				: {}),
 			...(title && formattedBody ? { reformulation: { title, body: formattedBody } } : {}),
 		}));
+	}
+
+	/** Reads one instruction that applies to the chat, regardless of lifecycle moment. */
+	getApplicableInstruction(
+		scope: string,
+		entryId: InstructionEntry["id"],
+		projectId?: string,
+	): ApplicableInstruction {
+		return this.transaction("BEGIN", () => this.readApplicableInstruction(scope, entryId, projectId));
+	}
+
+	private readApplicableInstruction(
+		scope: string,
+		entryId: InstructionEntry["id"],
+		projectId?: string,
+	): ApplicableInstruction {
+		const [entry] = this.listInstructionEntries(scope, true, projectId, false, false, undefined, entryId);
+		if (!entry) throw new TaskError("not_found");
+		// Other chat bindings are anonymized in the response but still affect the revision.
+		const bindings = entry.bindings?.some(({ kind }) => kind === "other_chat")
+			? this.instructionBindingRows(entryId)
+			: entry.bindings;
+		const audienceRevision = createHash("sha256")
+			.update(JSON.stringify([scope, entryId, bindings, entry.moments]))
+			.digest("hex");
+		return { ...entry, audienceRevision };
+	}
+
+	/** Updates the body of an applicable instruction in place after checking its revision. */
+	editInstructionBody(
+		scope: string,
+		{ entryId, expectedRevision, expectedAudienceRevision, body }: InstructionEntryEdit,
+		projectId?: string,
+	): ApplicableInstruction {
+		return this.write(() => {
+			const current = this.readApplicableInstruction(scope, entryId, projectId);
+			if (current.revision !== expectedRevision || current.audienceRevision !== expectedAudienceRevision)
+				throw new TaskError("conflict");
+			if (current.body === body) return current;
+			const revision = current.revision + 1;
+			if (entryId === "chat") {
+				this.database
+					.prepare("UPDATE board_instructions SET body=?,revision=? WHERE scope=?")
+					.run(body, revision, scope);
+			} else if (entryId === "permanent") {
+				this.database
+					.prepare("UPDATE permanent_instructions SET body=?,revision=? WHERE singleton=1")
+					.run(body, revision);
+			} else {
+				this.database
+					.prepare("UPDATE instruction_entry SET body=?,revision=? WHERE id=?")
+					.run(body, revision, entryId);
+			}
+			this.checkInstructionCapacity();
+			return this.readApplicableInstruction(scope, entryId, projectId);
+		});
 	}
 
 	private instructionBindings(scope: string, entryId: string): InstructionBinding[] {
@@ -628,16 +692,19 @@ export class TaskRepository {
 				.all(entryId) as { project_id: string }[];
 			return [{ kind: "projects_except", projectIds: exclusions.map(({ project_id }) => project_id) }];
 		}
-		const rows = this.database
-			.prepare("SELECT kind,target FROM instruction_binding WHERE entry_id=? ORDER BY kind,target")
-			.all(entryId) as { kind: "chat" | "global" | "project"; target: string }[];
-		return rows.map(({ kind, target }) =>
+		return this.instructionBindingRows(entryId).map(({ kind, target }) =>
 			kind === "project"
 				? { kind, projectId: target }
 				: kind === "chat" && target !== scope
 					? { kind: "other_chat" }
 					: { kind },
 		);
+	}
+
+	private instructionBindingRows(entryId: string): { kind: "chat" | "global" | "project"; target: string }[] {
+		return this.database
+			.prepare("SELECT kind,target FROM instruction_binding WHERE entry_id=? ORDER BY kind,target")
+			.all(entryId) as { kind: "chat" | "global" | "project"; target: string }[];
 	}
 
 	private checkInstructionCapacity(): void {
