@@ -65,7 +65,7 @@ import {
 	suggestTitle,
 } from "./title-suggestion.ts";
 
-const LEGACY_UI_URI = "ui://session-tasks/tasks.html";
+const PANEL_URI = "ui://session-tasks/tasks.html";
 const releaseOrder = new Intl.Collator("en", { numeric: true });
 const stableRelease = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 const icon = readFileSync(new URL("../assets/session-tasks.png", import.meta.url), "base64");
@@ -141,7 +141,8 @@ export function createTaskMcp(
 	{ desktopStdio = false } = {},
 ): McpServer {
 	const server = new McpServer({ name: "session-tasks", version, icons });
-	const resourceUri = `ui://session-tasks/tasks-${encodeURIComponent(version)}.html`;
+	// Codex can refresh a plugin catalog while an open chat still routes reads to the previous server.
+	const resourceUri = PANEL_URI;
 	const uiMeta = { resourceUri, visibility: ["app"] as ["app"] };
 	const desktopBinding = (context: ServerContext): string | undefined => {
 		if (!desktopStdio) return undefined;
@@ -960,23 +961,15 @@ export function createTaskMcp(
 		],
 	});
 	registerAppResource(server, "Session Tasks", resourceUri, { _meta: { ui: localUi } }, readPanel);
-	// Older tool catalogs still reference the original URI.
-	registerAppResource(
-		server,
-		"Session Tasks (compatibility)",
-		LEGACY_UI_URI,
-		{ _meta: { ui: localUi } },
-		readPanel,
-	);
 	server.registerResource(
-		"Session Tasks (previous releases)",
+		"Session Tasks (versioned compatibility)",
 		new ResourceTemplate("ui://session-tasks/tasks-{release}.html", { list: undefined }),
 		{ mimeType: RESOURCE_MIME_TYPE, _meta: { ui: localUi } },
 		(uri, { release }) => {
 			if (
 				typeof release !== "string" ||
 				!stableRelease.test(release) ||
-				releaseOrder.compare(release, version) >= 0
+				releaseOrder.compare(release, version) > 0
 			) {
 				throw new ResourceNotFoundError(uri.href);
 			}

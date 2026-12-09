@@ -46,9 +46,9 @@ try {
 	assert.deepEqual(opener._meta["openai/ui"].entrypoints, [{ type: "thread" }]);
 	assert.match(opener.icons?.[0]?.src ?? "", /^data:image\/png;base64,/);
 	const { version } = await (await fetch(new URL("/health", endpoint))).json();
-	assert.equal(opener._meta.ui.resourceUri, `ui://session-tasks/tasks-${version}.html`);
+	assert.equal(opener._meta.ui.resourceUri, "ui://session-tasks/tasks.html");
 	const page = await client.readResource({ uri: opener._meta.ui.resourceUri }, limits);
-	const legacyPage = await client.readResource({ uri: "ui://session-tasks/tasks.html" }, limits);
+	const legacyPage = await client.readResource({ uri: `ui://session-tasks/tasks-${version}.html` }, limits);
 	assert.equal(page.contents[0].text, legacyPage.contents[0].text);
 	const priorPanel = await client.readResource({ uri: "ui://session-tasks/tasks-0.5.19.html" }, limits);
 	assert.equal(page.contents[0].text, priorPanel.contents[0].text);
