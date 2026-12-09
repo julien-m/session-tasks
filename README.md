@@ -38,6 +38,8 @@ Clicking a shortcut sends it to the chat that owns the open panel. The message c
 
 The plugin registers **Session Tasks** in the chat's side-panel tab picker. Choose it to open the current chat's board without sending a message. You can also ask Codex to open the board through `open_session_tasks`. Codex works with the board's tools without opening panel tabs during task processing. The local Codex plugin accepts the current chat identifier from the desktop host over its private stdio connection. The **Sources** list remains part of the Codex summary.
 
+The **Questions** tab keeps the questions Codex saves for the current chat. The number beside the tab is the count awaiting validation. Open a question to see the choices and the reason for the recommendation. Pick a choice, write an answer or add a clarification. Use **Ask** to discuss the question with Codex in its own history. **Validate my answer** saves the decision and notifies the owning chat. Validated questions and their exchanges stay available in the tab. Use **Reopen question** if you need to revise the decision. If the panel cannot send the notification, Codex reads outstanding updates on its next turn.
+
 The **Notes** tab keeps one editable Markdown note per chat. Click the note or the pencil to edit it. User edits are saved immediately and polished with Codex in the background. If polishing fails, the saved text stays available. Codex can also append useful context directly, and its wording is stored as written. Notes do not wake the chat or post a message. The trash icon opens a deletion confirmation. The task icon opens the ordinary task editor with the note, or with the selection in edit mode. The task is created when you save that form.
 
 ## Install from the source checkout

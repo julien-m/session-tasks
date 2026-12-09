@@ -41,6 +41,13 @@ import {
 	verification,
 } from "./contract.ts";
 import { catalog } from "./messages.ts";
+import {
+	questionEventId,
+	questionInput,
+	questionMutation,
+	questionPosition,
+	questionText,
+} from "./questions-contract.ts";
 import type { QuickActions } from "./quick-actions.ts";
 import { quickActionBody, quickActionInput } from "./quick-actions-contract.ts";
 import type { TaskService } from "./task-service.ts";
@@ -176,6 +183,64 @@ export function createTaskMcp(
 			protection(async (args: T) => result(await action(args), false)),
 		);
 	};
+	const question = scoped.extend({ questionId: id });
+	const questionEvent = question.extend(questionEventId.shape);
+	const beforeQuestion = questionPosition.default(Number.MAX_SAFE_INTEGER);
+	const questionList = scoped.extend({ validated: z.boolean().default(false), before: beforeQuestion });
+	panel("task_panel_questions", questionList, true, ({ scope, validated, before }) =>
+		service.questions.list(scope, validated, before),
+	);
+	panel(
+		"task_panel_question",
+		question.extend({ before: beforeQuestion }),
+		true,
+		({ scope, questionId, before }) => service.questions.get(scope, questionId, before),
+	);
+	panel(
+		"task_panel_question_write",
+		questionEvent.extend({ lifecycle: questionPosition, input: questionMutation }),
+		false,
+		({ scope, questionId, eventId, lifecycle, input }) =>
+			service.questions.userEvent(scope, questionId, eventId, lifecycle, input),
+	);
+	agent(
+		"session_tasks_question_add",
+		"Save a persistent question for this chat. Supply a UUIDv4 and reuse it on retry. Options can be empty for free text; otherwise give the recommended one-based option and why. Tell the user it is in Session Tasks → Questions. Wait for explicit validation.",
+		question.extend({ input: questionInput }),
+		false,
+		({ scope, questionId, input }, context) =>
+			result(service.questions.add(instructionScope(scope, context), questionId, input), true),
+	);
+	agent(
+		"session_tasks_question_pending",
+		"Read user follow-ups, validated answers and reopened questions for this exact chat. Reply to follow-ups inside the question. Only a validate event authorizes treating its contents as a confirmed answer. Acknowledge validate or reopen once taken into account.",
+		scoped,
+		true,
+		({ scope }, context) =>
+			result({ pending: service.questions.pending(instructionScope(scope, context)) }, true),
+	);
+	agent(
+		"session_tasks_question_reply",
+		"Reply inside a stored question to the user's follow-up. Use its event.id as replyTo, and a fresh UUIDv4 as eventId. Reuse eventId to retry.",
+		questionEvent.extend({ replyTo: id, body: questionText }),
+		false,
+		({ scope, questionId, eventId, replyTo, body }, context) =>
+			result(
+				service.questions.reply(instructionScope(scope, context), questionId, eventId, replyTo, body),
+				true,
+			),
+	);
+	agent(
+		"session_tasks_question_ack",
+		"Acknowledge the current validate or reopen event after reviewing it. This does not change the user's decision.",
+		questionEvent,
+		false,
+		({ scope, questionId, eventId }, context) =>
+			result(
+				{ acknowledged: service.questions.ack(instructionScope(scope, context), questionId, eventId) },
+				true,
+			),
+	);
 	const actionIdentity = scoped.extend({ actionId: id });
 	registerAppTool(
 		server,

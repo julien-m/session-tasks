@@ -39,6 +39,8 @@ import {
 	verification,
 } from "./contract.ts";
 import { keepsMarkdownLinks } from "./markdown-view.ts";
+import { pendingQuestionEvents, QuestionRepository } from "./question-repository.ts";
+import { QUESTION_SCHEMA } from "./questions-schema.ts";
 import { BOARD_PANEL_VIEW_SCHEMA, MAX_STOP_PASSES, SCHEMA } from "./schema.ts";
 
 const storedManualCheck = z.object({ userCheck: manualCheck }).strict();
@@ -195,6 +197,7 @@ export function openDatabase(path: string): DatabaseSync {
 	const database = new DatabaseSync(path, { enableForeignKeyConstraints: true });
 	database.exec("PRAGMA busy_timeout=2500; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
 	database.exec(SCHEMA);
+	database.exec(QUESTION_SCHEMA);
 	const schemaVersion = () => Number(database.prepare("PRAGMA user_version").get()?.user_version);
 	if (schemaVersion() < 1) {
 		database.exec("BEGIN IMMEDIATE");
@@ -281,7 +284,14 @@ export function openDatabase(path: string): DatabaseSync {
 }
 
 export class TaskRepository {
-	constructor(private readonly database: DatabaseSync) {}
+	readonly questions: QuestionRepository;
+	constructor(private readonly database: DatabaseSync) {
+		this.questions = new QuestionRepository(
+			database,
+			(scope) => this.assertScope(scope),
+			(action) => this.write(action),
+		);
+	}
 
 	/** Serializes competing writers and rolls back the entire mutation on failure. */
 	write<T>(run: () => T): T {
@@ -394,7 +404,7 @@ export class TaskRepository {
 	checkpointStop(
 		scope: string,
 		continuation: boolean,
-	): { pendingComments: boolean; pendingEdits: boolean } | undefined {
+	): { pendingComments: boolean; pendingEdits: boolean; pendingQuestions?: true } | undefined {
 		return this.write(() => {
 			const previous = continuation
 				? (this.database
@@ -426,7 +436,8 @@ export class TaskRepository {
 				"edits",
 				`${pendingEditNotifications} ORDER BY t.ordinal,n.revision`,
 			);
-			if (!pendingTasks && !pendingComments && !pendingEdits) {
+			const pendingQuestions = addReferences("questions", `${pendingQuestionEvents} ORDER BY e.position`);
+			if (!pendingTasks && !pendingComments && !pendingEdits && !pendingQuestions) {
 				// Another Stop hook can keep the same turn active after this board drains.
 				if (!continuation) this.clearStopCheckpoint(scope);
 				return undefined;
@@ -437,7 +448,11 @@ export class TaskRepository {
 				.prepare(`INSERT INTO board_stop_checkpoint(scope,fingerprint,pass_count) VALUES (?,?,?)
 				ON CONFLICT(scope) DO UPDATE SET fingerprint=excluded.fingerprint,pass_count=excluded.pass_count`)
 				.run(scope, fingerprint, passes + 1);
-			return { pendingComments, pendingEdits };
+			return {
+				pendingComments,
+				pendingEdits,
+				...(pendingQuestions ? { pendingQuestions: true as const } : {}),
+			};
 		});
 	}
 
