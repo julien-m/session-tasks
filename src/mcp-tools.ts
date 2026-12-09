@@ -173,35 +173,36 @@ export function createTaskMcp(
 		name: string,
 		inputSchema: z.ZodType<T>,
 		readOnly: boolean,
-		action: (args: T) => object | Promise<object>,
+		action: (args: T, context: ServerContext) => object | Promise<object>,
 		destructive = false,
 	) => {
 		registerAppTool(
 			server,
 			name,
 			{ inputSchema, annotations: annotations(readOnly, destructive), _meta: { ui: uiMeta } },
-			protection(async (args: T) => result(await action(args), false)),
+			protection(async (args: T, context) => result(await action(args, context), false)),
 		);
 	};
 	const question = scoped.extend({ questionId: id });
 	const questionEvent = question.extend(questionEventId.shape);
 	const beforeQuestion = questionPosition.default(Number.MAX_SAFE_INTEGER);
 	const questionList = scoped.extend({ validated: z.boolean().default(false), before: beforeQuestion });
-	panel("task_panel_questions", questionList, true, ({ scope, validated, before }) =>
-		service.questions.list(scope, validated, before),
+	panel("task_panel_questions", questionList, true, ({ scope, validated, before }, context) =>
+		service.questions.list(instructionScope(scope, context), validated, before),
 	);
 	panel(
 		"task_panel_question",
 		question.extend({ before: beforeQuestion }),
 		true,
-		({ scope, questionId, before }) => service.questions.get(scope, questionId, before),
+		({ scope, questionId, before }, context) =>
+			service.questions.get(instructionScope(scope, context), questionId, before),
 	);
 	panel(
 		"task_panel_question_write",
 		questionEvent.extend({ lifecycle: questionPosition, input: questionMutation }),
 		false,
-		({ scope, questionId, eventId, lifecycle, input }) =>
-			service.questions.userEvent(scope, questionId, eventId, lifecycle, input),
+		({ scope, questionId, eventId, lifecycle, input }, context) =>
+			service.questions.userEvent(instructionScope(scope, context), questionId, eventId, lifecycle, input),
 	);
 	agent(
 		"session_tasks_question_add",
