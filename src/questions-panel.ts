@@ -12,7 +12,7 @@ import { questionsCatalog } from "./questions-messages.ts";
 
 interface QuestionsHost {
 	call: <T>(name: string, args?: Record<string, unknown>) => Promise<T>;
-	wake: () => Promise<void>;
+	wake: (title: string) => Promise<void>;
 	count: (pending: number) => void;
 	markdown: (text: string) => HTMLElement;
 	locale: "en" | "fr";
@@ -83,7 +83,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	let pendingCount = 0;
 	let pendingLabel: HTMLElement | undefined;
 	let openDiscussion = false;
-	let wakeFailed = false;
+	let failedWakeTitle: string | undefined;
 	let wakeSequence = 0;
 	let unconfirmedWrite: { key: string; eventId: string } | undefined;
 
@@ -129,18 +129,19 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	function showFeedback(text = ""): void {
 		feedback.replaceChildren();
 		if (text) feedback.append(node("p", text, "notice"));
-		if (wakeFailed) feedback.append(button(t.notify, () => void notify()));
+		const retryTitle = failedWakeTitle;
+		if (retryTitle) feedback.append(button(t.notify, () => void notify(retryTitle)));
 	}
-	async function notify(success = ""): Promise<void> {
+	async function notify(title: string, success = ""): Promise<void> {
 		const attempt = ++wakeSequence;
 		try {
-			await host.wake();
+			await host.wake(title);
 			if (wakeSequence !== attempt) return;
-			wakeFailed = false;
+			failedWakeTitle = undefined;
 			showFeedback(success);
 		} catch {
 			if (wakeSequence !== attempt) return;
-			wakeFailed = true;
+			failedWakeTitle = title;
 			showFeedback(t.wakeError);
 		}
 	}
@@ -160,7 +161,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		followUp = "";
 		answer = "";
 		openDiscussion = false;
-		wakeFailed = false;
+		failedWakeTitle = undefined;
 		unconfirmedWrite = undefined;
 		showFeedback();
 		content.replaceChildren(node("p", t.loading, "notice"));
@@ -238,7 +239,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		answer = "";
 		openDiscussion = false;
 		pendingLabel = undefined;
-		showFeedback(wakeFailed ? t.wakeError : notice);
+		showFeedback(failedWakeTitle ? t.wakeError : notice);
 		content.replaceChildren(node("p", t.loading, "notice"));
 		view.scrollTop = 0;
 		void refresh(true).then(() => {
@@ -382,7 +383,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			unconfirmedWrite = undefined;
 			if (input.kind === "validate" || input.kind === "cancel") {
 				const notice = input.kind === "cancel" ? t.cancelSaved : t.answerSaved;
-				void notify(notice);
+				void notify(saved.title, notice);
 				const next = chain ? await nextQuestion(saved).catch(() => undefined) : undefined;
 				if (generation !== origin) return;
 				saving = false;
@@ -395,7 +396,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			else answer = "";
 			renderDetail();
 			content.querySelector<HTMLElement>("h2")?.focus();
-			void notify();
+			void notify(saved.title);
 		} catch {
 			if (generation === origin) {
 				showFeedback(t.saveError);

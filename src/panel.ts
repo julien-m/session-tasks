@@ -56,7 +56,6 @@ import {
 } from "./contract.ts";
 import { keepsMarkdownLinks, renderLinkableText, renderMarkdown } from "./markdown-view.ts";
 import { catalog } from "./messages.ts";
-import { questionWake } from "./questions-contract.ts";
 import { questionsCatalog } from "./questions-messages.ts";
 import { createQuestionsPanel } from "./questions-panel.ts";
 import { type QuickAction, quickActionColors, quickActionInput } from "./quick-actions-contract.ts";
@@ -604,11 +603,11 @@ const questions = createQuestionsPanel({
 	call,
 	markdown: markdownBlock,
 	count: (pending) => setTabCount(questionsTab, questionsLabel, pending),
-	wake: async () => {
+	wake: async (title) => {
 		const response = await app.sendMessage(
 			{
 				role: "user",
-				content: [{ type: "text", text: questionWake }],
+				content: [{ type: "text", text: title.replace(/\s+/gu, " ").trim() }],
 			},
 			{ timeout: 10000, maxTotalTimeout: 10000 },
 		);
