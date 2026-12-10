@@ -259,6 +259,17 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		return (await host.call<QuestionPage>("questions")).items.find(({ id }) => id !== question.id)?.id;
 	}
 
+	async function skipQuestion(question: QuestionDetail, control: HTMLButtonElement): Promise<void> {
+		if (saving) return;
+		const origin = generation;
+		control.disabled = true;
+		const next = chain ? await nextQuestion(question).catch(() => undefined) : undefined;
+		if (generation === origin) {
+			control.disabled = false;
+			navigate(next);
+		}
+	}
+
 	async function write(
 		question: QuestionDetail,
 		input: z.output<typeof questionMutation>,
@@ -430,10 +441,8 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		};
 		form.append(heading);
 		if (question.options.length) form.append(choices(question, true));
-		actions.append(
-			button(t.later, () => navigate()),
-			confirm,
-		);
+		const skip = button(t.skip, () => void skipQuestion(question, skip));
+		actions.append(skip, confirm);
 		form.append(inputLabel(t.personal, text), actions);
 		return form;
 	}
