@@ -3627,7 +3627,7 @@ function updateHostStyle(context?: McpUiHostContext): void {
 app.onhostcontextchanged = updateHostStyle;
 app.onteardown = async () => {
 	flushPanelViewScroll();
-	await viewWrites;
+	await Promise.all([viewWrites, questions.flushFilter()]);
 	return {};
 };
 try {

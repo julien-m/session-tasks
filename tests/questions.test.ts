@@ -181,3 +181,31 @@ test("records an explicit chat answer on the identified question with a current 
 		db.close();
 	}
 });
+
+test("persists one valid question filter per chat without changing the existing panel view", () => {
+	const folder = mkdtempSync(join(tmpdir(), "session-tasks-question-filter-"));
+	const path = join(folder, "test.sqlite");
+	const db = openDatabase(path);
+	const reopened = openDatabase(path);
+	try {
+		const first = new TaskService(new TaskRepository(db));
+		const second = new TaskService(new TaskRepository(reopened));
+		const scope = first.bind(randomUUID());
+		const other = first.bind(randomUUID());
+		expect(first.questions.readPanelFilter(scope)).toBe("all");
+		first.questions.savePanelFilter(scope, "pending");
+		expect(second.questions.readPanelFilter(scope)).toBe("pending");
+		second.questions.savePanelFilter(scope, "validated");
+		expect(first.questions.readPanelFilter(scope)).toBe("validated");
+		expect(first.questions.readPanelFilter(other)).toBe("all");
+		expect(first.readPanelView(scope)).toBeNull();
+		expect(() =>
+			db.prepare("UPDATE question_panel_view SET filter=? WHERE scope=?").run("unknown", scope),
+		).toThrow();
+		expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(2);
+	} finally {
+		reopened.close();
+		db.close();
+		rmSync(folder, { recursive: true, force: true });
+	}
+});

@@ -7,6 +7,7 @@ import {
 	CHAT_ANSWER_PROMPT_LIMIT,
 	type QuestionDetail,
 	type QuestionEvent,
+	type QuestionFilter,
 	type QuestionPage,
 	type QuestionSummary,
 	type questionChatAnswer,
@@ -42,6 +43,22 @@ export class QuestionRepository {
 		private readonly write: <T>(action: () => T) => T,
 		private readonly now = Date.now,
 	) {}
+
+	readPanelFilter(scope: string): QuestionFilter {
+		this.assertScope(scope);
+		const row = this.database.prepare("SELECT filter FROM question_panel_view WHERE scope=?").get(scope) as
+			| { filter: QuestionFilter }
+			| undefined;
+		return row?.filter ?? "all";
+	}
+
+	savePanelFilter(scope: string, filter: QuestionFilter): void {
+		this.assertScope(scope);
+		this.database
+			.prepare(`INSERT INTO question_panel_view(scope,filter) VALUES (?,?)
+			ON CONFLICT(scope) DO UPDATE SET filter=excluded.filter`)
+			.run(scope, filter);
+	}
 
 	list(scope: string, validated: boolean, before: number): QuestionPage {
 		this.assertScope(scope);

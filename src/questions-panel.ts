@@ -3,6 +3,7 @@ import type { z } from "zod";
 import type {
 	QuestionDetail,
 	QuestionEvent,
+	QuestionFilter,
 	QuestionPage,
 	QuestionSummary,
 	questionMutation,
@@ -53,8 +54,22 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	const feedback = node("div", undefined, "questions-feedback");
 	feedback.setAttribute("role", "status");
 	const content = node("div", undefined, "questions-stack");
-	view.append(feedback, content);
+	const filterBar = node("div", undefined, "filter-buttons board-filters");
+	filterBar.setAttribute("role", "group");
+	filterBar.setAttribute("aria-label", t.filterGroup);
+	filterBar.hidden = true;
+	const filterButtons = (["all", "pending", "validated"] as const).map((value) => {
+		const toggle = button(t.filters[value], () => void selectFilter(value));
+		filterBar.append(toggle);
+		return { value, toggle };
+	});
+	view.append(feedback, filterBar, content);
 	let generation = 0;
+	let filter: QuestionFilter = "all";
+	let filterLoaded = false;
+	let filterSaving = false;
+	let filterScope = 0;
+	let filterWrite: Promise<unknown> = Promise.resolve();
 	let requesting = false;
 	let saving = false;
 	let selected: string | undefined;
@@ -70,6 +85,39 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	let wakeFailed = false;
 	let wakeSequence = 0;
 	let unconfirmedWrite: { key: string; eventId: string } | undefined;
+
+	function syncFilterButtons(): void {
+		filterBar.hidden = !!selected || !filterLoaded;
+		for (const { value, toggle } of filterButtons) {
+			toggle.setAttribute("aria-pressed", String(value === filter));
+			toggle.setAttribute("aria-disabled", String(filterSaving));
+		}
+	}
+
+	async function selectFilter(value: QuestionFilter): Promise<void> {
+		if (filterSaving || filter === value) return;
+		const scope = filterScope;
+		const previous = filter;
+		filter = value;
+		filterSaving = true;
+		syncFilterButtons();
+		renderList();
+		const write = host.call("save_question_filter", { filter: value });
+		filterWrite = Promise.allSettled([filterWrite, write]).then(() => undefined);
+		try {
+			await write;
+		} catch {
+			if (filterScope !== scope) return;
+			filter = previous;
+			if (!selected) renderList();
+			showFeedback(t.filterSaveError);
+		} finally {
+			if (filterScope === scope) {
+				filterSaving = false;
+				syncFilterButtons();
+			}
+		}
+	}
 
 	function updatePending(count: number): void {
 		pendingCount = count;
@@ -98,6 +146,10 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	function reset(): void {
 		generation++;
 		wakeSequence++;
+		filterScope++;
+		filterLoaded = false;
+		filterSaving = false;
+		filter = "all";
 		requesting = false;
 		saving = false;
 		selected = undefined;
@@ -113,6 +165,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		content.replaceChildren(node("p", t.loading, "notice"));
 		chain = false;
 		pendingLabel = undefined;
+		syncFilterButtons();
 		updatePending(0);
 	}
 	async function refresh(visible: boolean): Promise<void> {
@@ -142,10 +195,21 @@ export function createQuestionsPanel(host: QuestionsHost) {
 				}
 				return;
 			}
-			const validated = await host.call<QuestionPage>("questions", { validated: true });
+			const [validated, settings] = await Promise.all([
+				host.call<QuestionPage>("questions", { validated: true }),
+				filterLoaded
+					? undefined
+					: host.call<{ filter: QuestionFilter }>("question_filter").catch(() => undefined),
+			]);
 			if (generation !== origin) return;
+			const restored = !filterLoaded && settings !== undefined;
+			if (restored) {
+				filter = settings.filter;
+				filterLoaded = true;
+				syncFilterButtons();
+			}
 			const next = JSON.stringify([pending, validated]);
-			if (next === signature) return;
+			if (next === signature && !restored) return;
 			pages = [pending, validated];
 			signature = next;
 			renderList();
@@ -160,6 +224,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		const origin = ++generation;
 		requesting = false;
 		selected = questionId;
+		syncFilterButtons();
 		detail = undefined;
 		pages = undefined;
 		signature = "";
@@ -177,11 +242,16 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	function renderList(): void {
 		if (!pages) return;
 		content.replaceChildren();
-		if (!pages.some((page) => page.items.length)) {
-			content.append(node("p", t.empty, "notice"));
+		const visible = [...pages.entries()].filter(
+			([index, page]) =>
+				page.items.length > 0 && (filter === "all" || filter === (index === 0 ? "pending" : "validated")),
+		);
+		if (!visible.length) {
+			const message = filter === "all" ? t.empty : t.filteredEmpty;
+			content.append(node("p", message, "notice"));
 			return;
 		}
-		for (const [index, page] of pages.entries()) {
+		for (const [index, page] of visible) {
 			const section = node("section", undefined, "questions-stack");
 			const caption = index ? t.validated : t.pending;
 			const heading = index ? caption : `${caption} · ${numbers.format(page.pending)}`;
@@ -530,5 +600,5 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			content.querySelector<HTMLButtonElement>(`button[data-question-option="${activeOption}"]`)?.focus();
 		}
 	}
-	return { view, reset, refresh };
+	return { view, reset, refresh, flushFilter: () => filterWrite };
 }

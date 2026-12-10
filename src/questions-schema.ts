@@ -1,5 +1,9 @@
 /** Additive tables understood by Codex and safely ignored by older readers of the common store. */
 export const QUESTION_SCHEMA = `
+CREATE TABLE IF NOT EXISTS question_panel_view (
+  scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
+  filter TEXT NOT NULL CHECK(filter IN ('all','pending','validated'))
+) STRICT;
 CREATE TABLE IF NOT EXISTS question_chat_prompt (
   scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
   turn_id TEXT NOT NULL CHECK(length(CAST(turn_id AS BLOB)) BETWEEN 1 AND 256),

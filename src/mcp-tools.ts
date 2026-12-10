@@ -44,6 +44,7 @@ import { catalog } from "./messages.ts";
 import {
 	questionChatAnswer,
 	questionEventId,
+	questionFilter,
 	questionInput,
 	questionMutation,
 	questionPosition,
@@ -189,6 +190,19 @@ export function createTaskMcp(
 	const questionEvent = question.extend(questionEventId.shape);
 	const beforeQuestion = questionPosition.default(Number.MAX_SAFE_INTEGER);
 	const questionList = scoped.extend({ validated: z.boolean().default(false), before: beforeQuestion });
+	panel("task_panel_question_filter", scoped, true, ({ scope }, context) => ({
+		filter: service.questions.readPanelFilter(instructionScope(scope, context)),
+	}));
+	panel(
+		"task_panel_save_question_filter",
+		scoped.extend({ filter: questionFilter }),
+		false,
+		({ scope, filter }, context) => {
+			service.questions.savePanelFilter(instructionScope(scope, context), filter);
+			return { saved: true };
+		},
+	);
+
 	panel("task_panel_questions", questionList, true, ({ scope, validated, before }, context) =>
 		service.questions.list(instructionScope(scope, context), validated, before),
 	);

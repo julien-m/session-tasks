@@ -28,6 +28,9 @@ export const questionInput = z
 		"Questions with choices need a valid recommendation and reason.",
 	);
 
+export const questionFilter = z.enum(["all", "pending", "validated"]);
+export type QuestionFilter = z.infer<typeof questionFilter>;
+
 export const questionPosition = z.number().int().nonnegative().safe();
 export const questionMutation = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("follow_up"), body: questionText }),

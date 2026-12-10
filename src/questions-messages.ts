@@ -1,6 +1,10 @@
 /** Copy for the Questions tab, aligned with the panel's English and French catalogs. */
 const EN = {
 	tab: "Questions",
+	filterGroup: "Filter questions",
+	filters: { all: "All", pending: "To answer", validated: "Answered" },
+	filterSaveError: "The question filter could not be saved.",
+	filteredEmpty: "No questions match this filter.",
 	pending: "To validate",
 	validated: "Validated",
 	empty: "No questions in this chat.",
@@ -41,6 +45,10 @@ const EN = {
 };
 const FR: typeof EN = {
 	tab: "Questions",
+	filterGroup: "Filtrer les questions",
+	filters: { all: "Toutes", pending: "À renseigner", validated: "Renseignées" },
+	filterSaveError: "Impossible de mémoriser le filtre des questions.",
+	filteredEmpty: "Aucune question ne correspond à ce filtre.",
 	pending: "À valider",
 	validated: "Validées",
 	empty: "Aucune question dans ce chat.",
