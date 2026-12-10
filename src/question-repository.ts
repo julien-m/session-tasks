@@ -9,6 +9,7 @@ import {
 	type QuestionEvent,
 	type QuestionFilter,
 	type QuestionPage,
+	type QuestionStatus,
 	type QuestionSummary,
 	type questionChatAnswer,
 	type questionInput,
@@ -16,12 +17,12 @@ import {
 } from "./questions-contract.ts";
 
 const PAGE_SIZE = 30;
-const columns = "id, position, title, created_at AS createdAt, lifecycle, validated";
+const columns = "id, position, title, created_at AS createdAt, lifecycle, validated, status";
 const eventColumns = "id, position, kind, body, option, reply_to AS replyTo, created_at AS at";
 export const pendingQuestionEvents = `SELECT e.position, e.id, q.id AS questionId, e.kind
 FROM question q JOIN question_event e ON e.question_id=q.id
-WHERE q.scope=? AND e.read_at IS NULL AND e.kind IN ('follow_up','validate','reopen')
-AND (e.kind='follow_up' OR e.position=(SELECT lifecycle FROM question_summary WHERE id=q.id))`;
+WHERE q.scope=? AND e.read_at IS NULL AND e.kind IN ('follow_up','validate','reopen','cancel')
+AND (e.kind='follow_up' OR e.position=(SELECT lifecycle FROM question_status WHERE id=q.id))`;
 type SummaryRow = Omit<QuestionSummary, "validated"> & { validated: 0 | 1 };
 type Input = z.output<typeof questionInput>;
 type Mutation = z.output<typeof questionMutation>;
@@ -60,15 +61,16 @@ export class QuestionRepository {
 			.run(scope, filter);
 	}
 
-	list(scope: string, validated: boolean, before: number): QuestionPage {
+	list(scope: string, status: QuestionStatus | boolean, before: number): QuestionPage {
 		this.assertScope(scope);
+		const selected = typeof status === "boolean" ? (status ? "validated" : "pending") : status;
 		const rows = this.database
-			.prepare(`SELECT ${columns} FROM question_summary
-			WHERE scope=? AND validated=? AND position<? ORDER BY position DESC LIMIT ?`)
-			.all(scope, Number(validated), before, PAGE_SIZE + 1) as unknown as SummaryRow[];
+			.prepare(`SELECT ${columns} FROM question_status
+			WHERE scope=? AND status=? AND position<? ORDER BY position DESC LIMIT ?`)
+			.all(scope, selected, before, PAGE_SIZE + 1) as unknown as SummaryRow[];
 		const pending = Number(
 			this.database
-				.prepare("SELECT count(*) AS total FROM question_summary WHERE scope=? AND validated=0")
+				.prepare("SELECT count(*) AS total FROM question_status WHERE scope=? AND status='pending'")
 				.get(scope)?.total,
 		);
 		return {
@@ -81,7 +83,7 @@ export class QuestionRepository {
 	get(scope: string, questionId: string, before = Number.MAX_SAFE_INTEGER): QuestionDetail {
 		const row = this.database
 			.prepare(`SELECT ${columns}, context, recommended_option AS recommendedOption, reason
-			FROM question_summary WHERE id=? AND scope=?`)
+			FROM question_status WHERE id=? AND scope=?`)
 			.get(questionId, scope) as
 			| (SummaryRow & Pick<QuestionDetail, "context" | "recommendedOption" | "reason">)
 			| undefined;
@@ -151,7 +153,7 @@ export class QuestionRepository {
 			const stored = this.database
 				.prepare(`INSERT INTO question_chat_prompt (scope,turn_id,digest)
 				SELECT ?,?,? WHERE EXISTS (
-					SELECT 1 FROM question_summary WHERE scope=? AND validated=0
+					SELECT 1 FROM question_status WHERE scope=? AND status='pending'
 				)
 				ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,digest=excluded.digest`)
 				.run(scope, turnId, digest(prompt), scope);
@@ -205,10 +207,16 @@ export class QuestionRepository {
 		const option = "option" in input ? (input.option ?? null) : null;
 		if (this.matches(questionId, eventId, input.kind, body, option, null)) return question;
 		if (question.lifecycle !== lifecycle) throw new TaskError("conflict");
-		if (question.validated !== (input.kind === "reopen")) throw new TaskError("invalid_state");
+		if ((question.status !== "pending") !== (input.kind === "reopen")) throw new TaskError("invalid_state");
 		if (option !== null && !question.options.some((item) => item.position === option))
 			throw new TaskError("invalid_context");
 		this.insertEvent(questionId, eventId, input.kind, body, option, null);
+		if (input.kind === "cancel") {
+			this.database
+				.prepare(`UPDATE question_event SET read_at=max(created_at,?)
+				WHERE question_id=? AND kind='follow_up' AND read_at IS NULL`)
+				.run(this.now(), questionId);
+		}
 		return this.get(scope, questionId);
 	}
 
@@ -247,7 +255,7 @@ export class QuestionRepository {
 			const question = this.get(scope, questionId);
 			const event = this.database
 				.prepare(`SELECT position FROM question_event
-				WHERE question_id=? AND id=? AND kind IN ('validate','reopen')`)
+				WHERE question_id=? AND id=? AND kind IN ('validate','reopen','cancel')`)
 				.get(questionId, eventId);
 			if (!event) throw new TaskError("not_found");
 			if (event.position !== question.lifecycle) throw new TaskError("conflict");

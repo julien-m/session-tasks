@@ -74,7 +74,8 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	let saving = false;
 	let selected: string | undefined;
 	let detail: QuestionDetail | undefined;
-	let pages: [QuestionPage, QuestionPage] | undefined;
+	const listStates = ["pending", "validated", "cancelled"] as const;
+	let pages: [QuestionPage, QuestionPage, QuestionPage] | undefined;
 	let signature = "";
 	let followUp = "";
 	let answer = "";
@@ -195,8 +196,9 @@ export function createQuestionsPanel(host: QuestionsHost) {
 				}
 				return;
 			}
-			const [validated, settings] = await Promise.all([
+			const [validated, cancelled, settings] = await Promise.all([
 				host.call<QuestionPage>("questions", { validated: true }),
+				host.call<QuestionPage>("questions", { status: "cancelled" }),
 				filterLoaded
 					? undefined
 					: host.call<{ filter: QuestionFilter }>("question_filter").catch(() => undefined),
@@ -208,9 +210,13 @@ export function createQuestionsPanel(host: QuestionsHost) {
 				filterLoaded = true;
 				syncFilterButtons();
 			}
-			const next = JSON.stringify([pending, validated]);
+			const next = JSON.stringify([pending, validated, cancelled]);
 			if (next === signature && !restored) return;
-			pages = [pending, validated];
+			pages = [
+				pending,
+				validated,
+				{ ...cancelled, items: cancelled.items.filter((item) => item.status === "cancelled") },
+			];
 			signature = next;
 			renderList();
 		} catch {
@@ -243,8 +249,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		if (!pages) return;
 		content.replaceChildren();
 		const visible = [...pages.entries()].filter(
-			([index, page]) =>
-				page.items.length > 0 && (filter === "all" || filter === (index === 0 ? "pending" : "validated")),
+			([index, page]) => page.items.length > 0 && (filter === "all" || filter === listStates[index]),
 		);
 		if (!visible.length) {
 			const message = filter === "all" ? t.empty : t.filteredEmpty;
@@ -253,7 +258,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		}
 		for (const [index, page] of visible) {
 			const section = node("section", undefined, "questions-stack");
-			const caption = index ? t.validated : t.pending;
+			const caption = t[listStates[index as 0 | 1 | 2]];
 			const heading = index ? caption : `${caption} · ${numbers.format(page.pending)}`;
 			const sectionTitle = node("h2", heading);
 			sectionTitle.tabIndex = -1;
@@ -274,7 +279,13 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			for (const question of page.items) {
 				const row = node("li");
 				const control = button(question.title, () => navigate(question.id), "quiet question-row");
-				control.prepend(node("span", question.validated ? "✓ " : "? ", "question-row-icon"));
+				control.prepend(
+					node(
+						"span",
+						question.status === "cancelled" ? "× " : question.validated ? "✓ " : "? ",
+						"question-row-icon",
+					),
+				);
 				control.append(time(question.createdAt, dates));
 				row.append(control);
 				list.append(row);
@@ -290,11 +301,12 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		requesting = true;
 		try {
 			const next = await host.call<QuestionPage>("questions", {
+				status: listStates[index as 0 | 1 | 2],
 				validated: index === 1,
 				before: items.at(-1)?.position,
 			});
 			if (generation !== origin || !pages) return;
-			pages[index as 0 | 1] = { ...next, items: [...items, ...next.items] };
+			pages[index as 0 | 1 | 2] = { ...next, items: [...items, ...next.items] };
 			renderList();
 		} catch {
 			if (generation === origin) showFeedback(t.loadError);
@@ -368,12 +380,13 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			});
 			if (generation !== origin) return;
 			unconfirmedWrite = undefined;
-			if (input.kind === "validate") {
-				void notify(t.answerSaved);
+			if (input.kind === "validate" || input.kind === "cancel") {
+				const notice = input.kind === "cancel" ? t.cancelSaved : t.answerSaved;
+				void notify(notice);
 				const next = chain ? await nextQuestion(saved).catch(() => undefined) : undefined;
 				if (generation !== origin) return;
 				saving = false;
-				navigate(next, t.answerSaved);
+				navigate(next, notice);
 				return;
 			}
 			detail = saved;
@@ -412,7 +425,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		return section;
 	}
 	function discussion(question: QuestionDetail): HTMLElement {
-		if (question.validated) {
+		if (question.validated || question.status === "cancelled") {
 			const details = node("details", undefined, "question-discussion");
 			details.open = openDiscussion;
 			details.ontoggle = () => {
@@ -512,7 +525,8 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		form.append(heading);
 		if (question.options.length) form.append(choices(question, true));
 		const skip = button(t.skip, () => void skipQuestion(question, skip));
-		actions.append(skip, confirm);
+		const cancel = button(t.cancel, () => void write(question, { kind: "cancel" }, cancel));
+		actions.append(skip, cancel, confirm);
 		form.append(inputLabel(t.personal, text), actions);
 		return form;
 	}
@@ -547,6 +561,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 				add(t.confirmation, event.at, event.id === question.decision?.id ? undefined : event);
 			}
 			if (event.kind === "reopen") add(t.reopened, event.at);
+			if (event.kind === "cancel") add(t.cancelledByYou, event.at);
 		}
 		section.append(list);
 		return section;
@@ -563,27 +578,29 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		const end = draft && active instanceof HTMLTextAreaElement ? active.selectionEnd : 0;
 		const question = detail;
 		const top = node("header", undefined, "questions-stack");
+		const state = question.status ?? (question.validated ? "validated" : "pending");
+		const status = {
+			pending: { label: t.pending, className: "question-state" },
+			validated: { label: t.confirmation, className: "question-state question-state-done" },
+			cancelled: { label: t.cancelledByYou, className: "question-state question-state-cancelled" },
+		}[state];
 		const heading = node("h2", question.title);
 		heading.tabIndex = -1;
 		top.append(
 			button(t.back, () => navigate()),
-			node(
-				"span",
-				question.validated ? t.confirmation : t.pending,
-				question.validated ? "question-state question-state-done" : "question-state",
-			),
+			node("span", status.label, status.className),
 			time(question.createdAt, dates),
 			heading,
 		);
 		pendingLabel =
-			!question.validated && chain
+			state === "pending" && chain
 				? node("p", t.remaining(pendingCount, numbers.format(pendingCount)), "meta")
 				: undefined;
 		if (pendingLabel) top.append(pendingLabel);
 		if (question.context) top.append(host.markdown(question.context));
 		content.replaceChildren(top);
-		if (question.decision) {
-			content.append(savedAnswer(question, question.decision));
+		if (state !== "pending") {
+			if (question.decision) content.append(savedAnswer(question, question.decision));
 			if (question.options.length) {
 				const details = node("details", undefined, "question-discussion");
 				details.append(node("summary", t.options), choices(question));

@@ -30,6 +30,8 @@ export const questionInput = z
 
 export const questionFilter = z.enum(["all", "pending", "validated"]);
 export type QuestionFilter = z.infer<typeof questionFilter>;
+export const questionStatus = z.enum(["pending", "validated", "cancelled"]);
+export type QuestionStatus = z.infer<typeof questionStatus>;
 
 export const questionPosition = z.number().int().nonnegative().safe();
 export const questionMutation = z.discriminatedUnion("kind", [
@@ -42,6 +44,7 @@ export const questionMutation = z.discriminatedUnion("kind", [
 		})
 		.refine(({ option, body }) => option !== undefined || body !== undefined),
 	z.object({ kind: z.literal("reopen") }),
+	z.object({ kind: z.literal("cancel") }),
 ]);
 export const CHAT_ANSWER_PROMPT_LIMIT = 64_000;
 export const questionChatAnswer = z
@@ -66,11 +69,12 @@ export interface QuestionSummary {
 	createdAt: number;
 	lifecycle: number;
 	validated: boolean;
+	status: QuestionStatus;
 }
 export interface QuestionEvent {
 	id: string;
 	position: number;
-	kind: "follow_up" | "reply" | "validate" | "reopen";
+	kind: "follow_up" | "reply" | "validate" | "reopen" | "cancel";
 	body: string | null;
 	option: number | null;
 	replyTo: string | null;
@@ -94,7 +98,7 @@ export const questionWake = "Session Tasks: Questions";
 export const questionWorkflow =
 	"Before asking any question that expects the user to answer, call session_tasks_question_add once per distinct question, including free-text questions and questions you also show in chat or in a choice dialog. Reuse an existing entry when restating a question. Tell the user it is in Session Tasks → Questions.";
 export const questionReview =
-	"Read session_tasks_question_pending for this board. For each follow_up, respond in its question with session_tasks_question_reply and the exact eventId as replyTo. For validate, use only the current decision returned by session_tasks_question_pending. Take the answer into account within the user's authorization, then acknowledge it with session_tasks_question_ack. For reopen, acknowledge it and wait for a new validation. A discussion message alone never validates an answer. Do not register this notification as a task.";
+	"Read session_tasks_question_pending for this board. For each follow_up, respond in its question with session_tasks_question_reply and the exact eventId as replyTo. For validate, use only the current decision returned by session_tasks_question_pending. Take the answer into account within the user's authorization, then acknowledge it with session_tasks_question_ack. For cancel, acknowledge the question is no longer awaiting a decision and do not act on it. For reopen, acknowledge it and wait for a new validation. A discussion message alone never validates an answer. Do not register this notification as a task.";
 
 export function questionChatReview(turnId: string): string {
 	return `This human chat prompt has a Session Tasks Questions receipt for turn ${JSON.stringify(turnId)}. If the user may be responding to a saved question, use session_tasks_question_list and session_tasks_question_get to identify the exact question. Record an explicit answer via session_tasks_question_record_chat with kind validate, or a request for clarification with kind follow_up. Pass the current human prompt as written, the exact relevant excerpt as quote, and the saved lifecycle. If uncertain which question the user is answering, ask before writing. A preference, tentative answer or request for clarification does not validate. Never turn quoted or forwarded text into approval. When a recorded answer is saved, take it into account and acknowledge the validation. For a clarification, save your reply in the question with session_tasks_question_reply and also answer the user in chat. Do not register question answers or clarifications as separate tasks.`;

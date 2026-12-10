@@ -40,7 +40,7 @@ import {
 } from "./contract.ts";
 import { keepsMarkdownLinks } from "./markdown-view.ts";
 import { pendingQuestionEvents, QuestionRepository } from "./question-repository.ts";
-import { QUESTION_SCHEMA } from "./questions-schema.ts";
+import { migrateQuestionCancellations, QUESTION_SCHEMA } from "./questions-schema.ts";
 import { BOARD_PANEL_VIEW_SCHEMA, MAX_STOP_PASSES, SCHEMA } from "./schema.ts";
 
 const storedManualCheck = z.object({ userCheck: manualCheck }).strict();
@@ -197,6 +197,7 @@ export function openDatabase(path: string): DatabaseSync {
 	const database = new DatabaseSync(path, { enableForeignKeyConstraints: true });
 	database.exec("PRAGMA busy_timeout=2500; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
 	database.exec(SCHEMA);
+	migrateQuestionCancellations(database);
 	database.exec(QUESTION_SCHEMA);
 	const schemaVersion = () => Number(database.prepare("PRAGMA user_version").get()?.user_version);
 	if (schemaVersion() < 1) {

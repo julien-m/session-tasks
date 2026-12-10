@@ -1,4 +1,31 @@
 /** Additive tables understood by Codex and safely ignored by older readers of the common store. */
+import type { DatabaseSync } from "node:sqlite";
+
+function questionEventTable(name: "question_event" | "question_event_next"): string {
+	return `
+CREATE TABLE IF NOT EXISTS ${name} (
+  position INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE CHECK(length(id)=36),
+  question_id TEXT NOT NULL REFERENCES question(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CONSTRAINT question_event_kind_v2 CHECK(kind IN ('follow_up','reply','validate','reopen','cancel')),
+  body TEXT CHECK(length(body) BETWEEN 1 AND 4000),
+  option INTEGER,
+  reply_to TEXT,
+  created_at INTEGER NOT NULL CHECK(created_at>=0),
+  read_at INTEGER CHECK(read_at>=created_at),
+  UNIQUE(question_id,id),
+  FOREIGN KEY(question_id,option) REFERENCES question_option(question_id,position),
+  FOREIGN KEY(question_id,reply_to) REFERENCES ${name}(question_id,id),
+  CHECK(
+    (kind='follow_up' AND body IS NOT NULL AND option IS NULL AND reply_to IS NULL)
+    OR (kind='reply' AND body IS NOT NULL AND option IS NULL AND reply_to IS NOT NULL AND read_at IS NULL)
+    OR (kind='validate' AND (option IS NOT NULL OR body IS NOT NULL) AND reply_to IS NULL)
+    OR (kind IN ('reopen','cancel') AND body IS NULL AND option IS NULL AND reply_to IS NULL)
+  )
+) STRICT;
+`;
+}
+
 export const QUESTION_SCHEMA = `
 CREATE TABLE IF NOT EXISTS question_panel_view (
   scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
@@ -30,39 +57,54 @@ CREATE TABLE IF NOT EXISTS question_option (
   description TEXT CHECK(length(description) BETWEEN 1 AND 4000),
   PRIMARY KEY(question_id,position)
 ) STRICT;
-CREATE TABLE IF NOT EXISTS question_event (
-  position INTEGER PRIMARY KEY,
-  id TEXT NOT NULL UNIQUE CHECK(length(id)=36),
-  question_id TEXT NOT NULL REFERENCES question(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL CHECK(kind IN ('follow_up','reply','validate','reopen')),
-  body TEXT CHECK(length(body) BETWEEN 1 AND 4000),
-  option INTEGER,
-  reply_to TEXT,
-  created_at INTEGER NOT NULL CHECK(created_at>=0),
-  read_at INTEGER CHECK(read_at>=created_at),
-  UNIQUE(question_id,id),
-  FOREIGN KEY(question_id,option) REFERENCES question_option(question_id,position),
-  FOREIGN KEY(question_id,reply_to) REFERENCES question_event(question_id,id),
-  CHECK(
-    (kind='follow_up' AND body IS NOT NULL AND option IS NULL AND reply_to IS NULL)
-    OR (kind='reply' AND body IS NOT NULL AND option IS NULL AND reply_to IS NOT NULL AND read_at IS NULL)
-    OR (kind='validate' AND (option IS NOT NULL OR body IS NOT NULL) AND reply_to IS NULL)
-    OR (kind='reopen' AND body IS NULL AND option IS NULL AND reply_to IS NULL)
-  )
-) STRICT;
+${questionEventTable("question_event")}
 CREATE INDEX IF NOT EXISTS question_event_history ON question_event(question_id,position);
 CREATE UNIQUE INDEX IF NOT EXISTS question_reply_once ON question_event(question_id,reply_to) WHERE reply_to IS NOT NULL;
 CREATE INDEX IF NOT EXISTS question_lifecycle ON question_event(question_id,position)
-  WHERE kind IN ('validate','reopen');
+  WHERE kind IN ('validate','reopen','cancel');
 CREATE INDEX IF NOT EXISTS question_event_pending ON question_event(question_id,position)
-  WHERE read_at IS NULL AND kind IN ('follow_up','validate','reopen');
-CREATE VIEW IF NOT EXISTS question_summary AS
+  WHERE read_at IS NULL AND kind IN ('follow_up','validate','reopen','cancel');
+CREATE VIEW IF NOT EXISTS question_status AS
 SELECT q.*, coalesce(e.position,0) AS lifecycle,
-       coalesce(e.kind='validate',0) AS validated
+       coalesce(e.kind='validate',0) AS validated,
+       CASE e.kind WHEN 'validate' THEN 'validated' WHEN 'cancel' THEN 'cancelled' ELSE 'pending' END AS status
 FROM question q
 LEFT JOIN question_event e ON e.position=(
   SELECT position FROM question_event
-  WHERE question_id=q.id AND kind IN ('validate','reopen')
+  WHERE question_id=q.id AND kind IN ('validate','reopen','cancel')
   ORDER BY position DESC LIMIT 1
 );
+CREATE VIEW IF NOT EXISTS question_summary AS
+SELECT * FROM question_status WHERE status <> 'cancelled';
 `;
+
+/** Updates the Questions event constraint without changing the shared board schema version. */
+export function migrateQuestionCancellations(database: DatabaseSync): void {
+	const needsMigration = () => {
+		const row = database
+			.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='question_event'")
+			.get();
+		return typeof row?.sql === "string" && !row.sql.includes("question_event_kind_v2");
+	};
+	if (!needsMigration()) return;
+	database.exec("BEGIN IMMEDIATE");
+	try {
+		if (needsMigration()) {
+			// Self-referencing discussion replies must survive the old table's removal as one unit.
+			database.exec(`
+				PRAGMA defer_foreign_keys=ON;
+				${questionEventTable("question_event_next")}
+				INSERT INTO question_event_next (position,id,question_id,kind,body,option,reply_to,created_at,read_at)
+					SELECT position,id,question_id,kind,body,option,reply_to,created_at,read_at FROM question_event;
+				DROP VIEW IF EXISTS question_summary;
+				DROP TABLE question_event;
+				ALTER TABLE question_event_next RENAME TO question_event;
+				${QUESTION_SCHEMA}
+			`);
+		}
+		database.exec("COMMIT");
+	} catch (error) {
+		database.exec("ROLLBACK");
+		throw error;
+	}
+}

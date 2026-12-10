@@ -48,6 +48,7 @@ import {
 	questionInput,
 	questionMutation,
 	questionPosition,
+	questionStatus,
 	questionText,
 } from "./questions-contract.ts";
 import type { QuickActions } from "./quick-actions.ts";
@@ -189,7 +190,11 @@ export function createTaskMcp(
 	const question = scoped.extend({ questionId: id });
 	const questionEvent = question.extend(questionEventId.shape);
 	const beforeQuestion = questionPosition.default(Number.MAX_SAFE_INTEGER);
-	const questionList = scoped.extend({ validated: z.boolean().default(false), before: beforeQuestion });
+	const questionList = scoped.extend({
+		status: questionStatus.optional(),
+		validated: z.boolean().default(false),
+		before: beforeQuestion,
+	});
 	panel("task_panel_question_filter", scoped, true, ({ scope }, context) => ({
 		filter: service.questions.readPanelFilter(instructionScope(scope, context)),
 	}));
@@ -203,8 +208,8 @@ export function createTaskMcp(
 		},
 	);
 
-	panel("task_panel_questions", questionList, true, ({ scope, validated, before }, context) =>
-		service.questions.list(instructionScope(scope, context), validated, before),
+	panel("task_panel_questions", questionList, true, ({ scope, status, validated, before }, context) =>
+		service.questions.list(instructionScope(scope, context), status ?? validated, before),
 	);
 	panel(
 		"task_panel_question",
@@ -233,8 +238,8 @@ export function createTaskMcp(
 		"List this chat's saved questions to identify which the current human message answers. Defaults to questions awaiting validation. Use the last position as before to continue.",
 		questionList,
 		true,
-		({ scope, validated, before }, context) =>
-			result(service.questions.list(instructionScope(scope, context), validated, before), true),
+		({ scope, status, validated, before }, context) =>
+			result(service.questions.list(instructionScope(scope, context), status ?? validated, before), true),
 	);
 	agent(
 		"session_tasks_question_get",
@@ -255,7 +260,7 @@ export function createTaskMcp(
 
 	agent(
 		"session_tasks_question_pending",
-		"Read user follow-ups, validated answers and reopened questions for this exact chat. Reply to follow-ups inside the question. Only a validate event authorizes treating its contents as a confirmed answer. Acknowledge validate or reopen once taken into account.",
+		"Read user follow-ups, validated answers, cancelled and reopened questions for this exact chat. Reply to follow-ups inside the question. Only a validate event authorizes treating its contents as a confirmed answer. Acknowledge validate, cancel or reopen once taken into account.",
 		scoped,
 		true,
 		({ scope }, context) =>
@@ -274,7 +279,7 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_ack",
-		"Acknowledge the current validate or reopen event after reviewing it. This does not change the user's decision.",
+		"Acknowledge the current validate, cancel or reopen event after reviewing it. This does not change the user's decision.",
 		questionEvent,
 		false,
 		({ scope, questionId, eventId }, context) =>

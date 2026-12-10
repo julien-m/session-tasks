@@ -209,3 +209,51 @@ test("persists one valid question filter per chat without changing the existing 
 		rmSync(folder, { recursive: true, force: true });
 	}
 });
+
+test("cancels a question without a decision, preserves its history, and lets the user reopen it", () => {
+	const db = openDatabase(":memory:");
+	try {
+		const service = new TaskService(new TaskRepository(db));
+		const scope = service.bind(randomUUID());
+		const question = service.questions.add(scope, randomUUID(), { title: "Question caduque ?", options: [] });
+		const followUp = randomUUID();
+		service.questions.userEvent(scope, question.id, followUp, question.lifecycle, {
+			kind: "follow_up",
+			body: "Il manque un détail.",
+		});
+		const cancel = randomUUID();
+		const cancelled = service.questions.userEvent(scope, question.id, cancel, question.lifecycle, {
+			kind: "cancel",
+		});
+		expect(
+			service.questions.userEvent(scope, question.id, cancel, question.lifecycle, { kind: "cancel" }),
+		).toEqual(cancelled);
+		expect(cancelled.status).toBe("cancelled");
+		expect(cancelled.decision).toBeNull();
+		expect(service.questions.list(scope, "pending", Number.MAX_SAFE_INTEGER).pending).toBe(0);
+		expect(service.questions.list(scope, "validated", Number.MAX_SAFE_INTEGER).items).toEqual([]);
+		expect(service.questions.list(scope, "cancelled", Number.MAX_SAFE_INTEGER).items[0]?.id).toBe(
+			question.id,
+		);
+		expect(cancelled.events.map(({ kind }) => kind)).toEqual(["follow_up", "cancel"]);
+		expect(service.questions.pending(scope).map(({ event }) => event.id)).toEqual([cancel]);
+		expect(() =>
+			service.questions.userEvent(scope, question.id, randomUUID(), cancelled.lifecycle, {
+				kind: "validate",
+				body: "Oui",
+			}),
+		).toThrow("invalid_state");
+		expect(service.questions.ack(scope, question.id, cancel)).toBe(true);
+		const reopen = randomUUID();
+		const pending = service.questions.userEvent(scope, question.id, reopen, cancelled.lifecycle, {
+			kind: "reopen",
+		});
+		expect(pending.status).toBe("pending");
+		expect(pending.events.map(({ kind }) => kind)).toEqual(["follow_up", "cancel", "reopen"]);
+		expect(service.questions.list(scope, false, Number.MAX_SAFE_INTEGER).pending).toBe(1);
+		expect(service.questions.pending(scope).map(({ event }) => event.id)).toEqual([reopen]);
+		expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+	} finally {
+		db.close();
+	}
+});

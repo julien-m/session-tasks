@@ -1580,6 +1580,10 @@ dialog[data-layout="instruction"] h2 {
 	background: var(--task-blue-surface);
 	font-weight: 600;
 }
+.question-state-cancelled {
+	color: var(--color-text-secondary, CanvasText);
+	background: var(--shade);
+}
 .question-state-done {
 	color: var(--task-green);
 	background: var(--shade);
