@@ -63,30 +63,41 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	let signature = "";
 	let followUp = "";
 	let answer = "";
-	let choice: number | "own" | undefined;
+	let chain = false;
+	let pendingCount = 0;
+	let pendingLabel: HTMLElement | undefined;
 	let openDiscussion = false;
 	let wakeFailed = false;
+	let wakeSequence = 0;
 	let unconfirmedWrite: { key: string; eventId: string } | undefined;
+
+	function updatePending(count: number): void {
+		pendingCount = count;
+		if (pendingLabel) pendingLabel.textContent = t.remaining(count, numbers.format(count));
+		host.count(count);
+	}
 
 	function showFeedback(text = ""): void {
 		feedback.replaceChildren();
 		if (text) feedback.append(node("p", text, "notice"));
-		if (wakeFailed) feedback.append(button(t.notify, () => void notify(generation)));
+		if (wakeFailed) feedback.append(button(t.notify, () => void notify()));
 	}
-	async function notify(origin: number): Promise<void> {
+	async function notify(success = ""): Promise<void> {
+		const attempt = ++wakeSequence;
 		try {
 			await host.wake();
-			if (generation !== origin) return;
+			if (wakeSequence !== attempt) return;
 			wakeFailed = false;
-			showFeedback();
+			showFeedback(success);
 		} catch {
-			if (generation !== origin) return;
+			if (wakeSequence !== attempt) return;
 			wakeFailed = true;
 			showFeedback(t.wakeError);
 		}
 	}
 	function reset(): void {
 		generation++;
+		wakeSequence++;
 		requesting = false;
 		saving = false;
 		selected = undefined;
@@ -95,13 +106,14 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		signature = "";
 		followUp = "";
 		answer = "";
-		choice = undefined;
 		openDiscussion = false;
 		wakeFailed = false;
 		unconfirmedWrite = undefined;
 		showFeedback();
 		content.replaceChildren(node("p", t.loading, "notice"));
-		host.count(0);
+		chain = false;
+		pendingLabel = undefined;
+		updatePending(0);
 	}
 	async function refresh(visible: boolean): Promise<void> {
 		if (requesting || saving) return;
@@ -110,7 +122,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		try {
 			const pending = await host.call<QuestionPage>("questions");
 			if (generation !== origin) return;
-			host.count(pending.pending);
+			updatePending(pending.pending);
 			if (!visible) return;
 			if (selected) {
 				const latest = await host.call<QuestionDetail>("question", { questionId: selected });
@@ -123,10 +135,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 				}
 				const next = JSON.stringify(latest);
 				if (next !== signature) {
-					if (detail && detail.lifecycle !== latest.lifecycle) {
-						answer = "";
-						choice = undefined;
-					}
+					if (detail && detail.lifecycle !== latest.lifecycle) answer = "";
 					detail = latest;
 					signature = next;
 					renderDetail();
@@ -146,9 +155,9 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			if (generation === origin) requesting = false;
 		}
 	}
-	function navigate(questionId?: string): void {
+	function navigate(questionId?: string, notice?: string): void {
 		if (saving) return;
-		generation++;
+		const origin = ++generation;
 		requesting = false;
 		selected = questionId;
 		detail = undefined;
@@ -156,12 +165,14 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		signature = "";
 		followUp = "";
 		answer = "";
-		choice = undefined;
 		openDiscussion = false;
-		showFeedback(wakeFailed ? t.wakeError : "");
+		pendingLabel = undefined;
+		showFeedback(wakeFailed ? t.wakeError : notice);
 		content.replaceChildren(node("p", t.loading, "notice"));
 		view.scrollTop = 0;
-		void refresh(true).then(() => content.querySelector<HTMLElement>("button")?.focus());
+		void refresh(true).then(() => {
+			if (generation === origin) content.querySelector<HTMLElement>("h2")?.focus();
+		});
 	}
 	function renderList(): void {
 		if (!pages) return;
@@ -174,7 +185,21 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			const section = node("section", undefined, "questions-stack");
 			const caption = index ? t.validated : t.pending;
 			const heading = index ? caption : `${caption} · ${numbers.format(page.pending)}`;
-			section.append(node("h2", heading));
+			const sectionTitle = node("h2", heading);
+			sectionTitle.tabIndex = -1;
+			section.append(sectionTitle);
+			if (index === 0 && page.pending > 1) {
+				const switchLabel = node("label", undefined, "question-chain");
+				const check = node("input");
+				check.type = "checkbox";
+				check.checked = chain;
+				check.name = "chain-questions";
+				check.onchange = () => {
+					chain = check.checked;
+				};
+				switchLabel.append(check, node("span", t.chain));
+				section.append(switchLabel);
+			}
 			const list = node("ul", undefined, "questions-list");
 			for (const question of page.items) {
 				const row = node("li");
@@ -227,6 +252,13 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		}
 	}
 
+	async function nextQuestion(question: QuestionDetail): Promise<string | undefined> {
+		const next = await host.call<QuestionPage>("questions", { before: question.position });
+		if (next.items[0]) return next.items[0].id;
+		if (!next.pending) return undefined;
+		return (await host.call<QuestionPage>("questions")).items.find(({ id }) => id !== question.id)?.id;
+	}
+
 	async function write(
 		question: QuestionDetail,
 		input: z.output<typeof questionMutation>,
@@ -234,6 +266,8 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	) {
 		if (saving) return;
 		const origin = ++generation;
+		// A prior wake must not replace feedback from this save.
+		wakeSequence++;
 		const key = JSON.stringify([question.id, question.lifecycle, input]);
 		if (unconfirmedWrite?.key !== key) unconfirmedWrite = { key, eventId: crypto.randomUUID() };
 		const { eventId } = unconfirmedWrite;
@@ -243,6 +277,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		if (form) form.inert = true;
 		control.disabled = true;
 		showFeedback();
+		let restoreFocus = false;
 		try {
 			const saved = await host.call<QuestionDetail>("question_write", {
 				questionId: question.id,
@@ -252,23 +287,32 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			});
 			if (generation !== origin) return;
 			unconfirmedWrite = undefined;
+			if (input.kind === "validate") {
+				void notify(t.answerSaved);
+				const next = chain ? await nextQuestion(saved).catch(() => undefined) : undefined;
+				if (generation !== origin) return;
+				saving = false;
+				navigate(next, t.answerSaved);
+				return;
+			}
 			detail = saved;
 			signature = JSON.stringify(saved);
 			if (input.kind === "follow_up") followUp = "";
-			else {
-				answer = "";
-				choice = undefined;
-			}
+			else answer = "";
 			renderDetail();
 			content.querySelector<HTMLElement>("h2")?.focus();
-			void notify(origin);
+			void notify();
 		} catch {
-			if (generation === origin) showFeedback(t.saveError);
+			if (generation === origin) {
+				showFeedback(t.saveError);
+				restoreFocus = true;
+			}
 		} finally {
 			if (generation === origin) {
 				saving = false;
 				if (form) form.inert = false;
 				control.disabled = false;
+				if (restoreFocus) control.focus();
 				void refresh(true);
 			}
 		}
@@ -318,87 +362,82 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		section.append(form);
 		return section;
 	}
-	function choices(question: QuestionDetail, onChoice?: (value: number | "own") => void): HTMLElement {
+	function choices(question: QuestionDetail, editable = false): HTMLElement {
 		const group = node("fieldset", undefined, "question-choices");
 		group.append(node("legend", t.options));
+		if (editable) group.append(node("p", t.chooseToValidate, "meta"));
 		for (const option of question.options) {
-			const label = node("label", undefined, "question-choice");
+			const action = editable
+				? node("button", undefined, "quiet question-choice")
+				: node("div", undefined, "question-choice");
+			if (action instanceof HTMLButtonElement) {
+				action.type = "submit";
+				action.formNoValidate = true;
+				action.name = "option";
+				action.value = String(option.position);
+				action.dataset.questionOption = String(option.position);
+			}
 			const title = node("span", undefined, "questions-stack");
 			title.append(node("strong", option.label));
 			if (option.position === question.recommendedOption)
 				title.append(node("span", t.recommended, "question-recommended"));
 			if (option.description) title.append(node("span", option.description, "meta"));
-			if (onChoice) label.append(radio(option.position, onChoice));
-			label.append(title);
-			group.append(label);
+			action.append(title);
+			group.append(action);
 		}
 		if (question.reason) {
 			const reason = node("div", undefined, "question-reason questions-stack");
 			reason.append(node("strong", t.reason), host.markdown(question.reason));
 			group.append(reason);
 		}
-		if (onChoice && question.options.length) {
-			const own = node("label", undefined, "question-choice");
-			own.append(radio("own", onChoice), node("span", t.personalOnly));
-			group.append(own);
-		}
 		return group;
 	}
-	function radio(value: number | "own", onChoice: (value: number | "own") => void): HTMLInputElement {
-		const input = node("input");
-		input.type = "radio";
-		input.name = "question-answer-choice";
-		input.value = String(value);
-		input.checked = choice === value;
-		input.onchange = () => onChoice(value);
-		return input;
-	}
+
 	function answerForm(question: QuestionDetail): HTMLElement {
 		const form = node("form", undefined, "question-box question-answer");
+		const heading = node("h3", t.answer);
+		heading.id = "question-answer-title";
+		form.setAttribute("aria-labelledby", heading.id);
 		const text = node("textarea");
 		text.rows = 2;
 		text.maxLength = 4000;
+		text.name = "answer";
+		text.required = true;
 		text.value = answer;
 		text.dataset.questionDraft = "answer";
 		const actions = node("div", undefined, "question-actions");
 		const confirm = button(t.confirm, undefined, "primary");
-		const canSave = () => typeof choice === "number" || !!answer.trim();
-		const check = () => {
-			confirm.disabled = !canSave();
-		};
 		text.oninput = () => {
 			answer = text.value;
-			check();
+			text.setCustomValidity("");
 		};
 		form.onsubmit = (event) => {
 			event.preventDefault();
-			if (!canSave()) return;
+			const control = event.submitter;
+			if (!(control instanceof HTMLButtonElement)) return;
+			const option = control.dataset.questionOption;
+			const body = answer.trim();
+			if (!option && !body) {
+				text.setCustomValidity(t.answerRequired);
+				text.reportValidity();
+				return;
+			}
 			void write(
 				question,
-				{
-					kind: "validate",
-					option: typeof choice === "number" ? choice : undefined,
-					body: answer.trim() || undefined,
-				},
-				confirm,
+				{ kind: "validate", option: option ? Number(option) : undefined, body: body || undefined },
+				control,
 			);
 		};
-		form.append(node("h3", t.answer));
-		if (question.options.length)
-			form.append(
-				choices(question, (value) => {
-					choice = value;
-					check();
-				}),
-			);
+		form.append(heading);
+		if (question.options.length) form.append(choices(question, true));
 		actions.append(
 			button(t.later, () => navigate()),
 			confirm,
 		);
 		form.append(inputLabel(t.personal, text), actions);
-		check();
 		return form;
 	}
+
 	function savedAnswer(question: QuestionDetail, decision: QuestionEvent): HTMLElement {
 		const section = node("section", undefined, "question-box question-validated questions-stack");
 		section.append(node("h3", t.savedAnswer), time(decision.at, dates));
@@ -436,11 +475,9 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	function renderDetail(): void {
 		if (!detail) return;
 		const active = document.activeElement;
-		const radioValue =
-			active instanceof HTMLInputElement &&
-			content.contains(active) &&
-			active.name === "question-answer-choice"
-				? active.value
+		const activeOption =
+			active instanceof HTMLButtonElement && content.contains(active)
+				? active.dataset.questionOption
 				: undefined;
 		const draft = active instanceof HTMLTextAreaElement ? active.dataset.questionDraft : undefined;
 		const start = draft && active instanceof HTMLTextAreaElement ? active.selectionStart : 0;
@@ -459,6 +496,11 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			time(question.createdAt, dates),
 			heading,
 		);
+		pendingLabel =
+			!question.validated && chain
+				? node("p", t.remaining(pendingCount, numbers.format(pendingCount)), "meta")
+				: undefined;
+		if (pendingLabel) top.append(pendingLabel);
 		if (question.context) top.append(host.markdown(question.context));
 		content.replaceChildren(top);
 		if (question.decision) {
@@ -475,8 +517,8 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			const field = content.querySelector<HTMLTextAreaElement>(`[data-question-draft="${draft}"]`);
 			field?.focus();
 			field?.setSelectionRange(start, end);
-		} else if (radioValue) {
-			content.querySelector<HTMLInputElement>(`input[value="${radioValue}"]`)?.focus();
+		} else if (activeOption) {
+			content.querySelector<HTMLButtonElement>(`button[data-question-option="${activeOption}"]`)?.focus();
 		}
 	}
 	return { view, reset, refresh };

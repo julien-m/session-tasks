@@ -1613,22 +1613,26 @@ dialog[data-layout="instruction"] h2 {
 	gap: var(--space-sm);
 	align-items: start;
 }
-.question-choice:has(input) {
-	cursor: pointer;
+.question-choice[type="submit"] {
+	text-align: start;
+	inline-size: 100%;
+	min-block-size: 48px;
 }
-.question-choice input {
-	flex: none;
-	inline-size: auto;
-	margin: var(--space-xs) 0 0;
-	accent-color: var(--task-blue);
-}
-.question-choice:has(input:checked) {
-	border-color: var(--task-blue);
-	background: var(--task-blue-surface);
-}
-.question-choice:has(input:focus-visible) {
+.question-choice[type="submit"]:focus-visible {
 	outline: 2px solid var(--task-blue);
 	outline-offset: 2px;
+}
+.question-chain {
+	display: flex;
+	align-items: center;
+	gap: var(--space-sm);
+	min-inline-size: 0;
+}
+.question-chain input {
+	flex: none;
+	inline-size: auto;
+	margin: 0;
+	accent-color: var(--task-blue);
 }
 .question-reason {
 	border-style: dashed;
