@@ -56,6 +56,9 @@ import {
 } from "./contract.ts";
 import { keepsMarkdownLinks, renderLinkableText, renderMarkdown } from "./markdown-view.ts";
 import { catalog } from "./messages.ts";
+import { questionWake } from "./questions-contract.ts";
+import { questionsCatalog } from "./questions-messages.ts";
+import { createQuestionsPanel } from "./questions-panel.ts";
 import { type QuickAction, quickActionColors, quickActionInput } from "./quick-actions-contract.ts";
 import type { BoardList, CommentsPage } from "./repository.ts";
 
@@ -403,7 +406,10 @@ const taskTab = button(t.heading, () => selectBoardTab(0));
 const instructionTab = button(t.instructions, () => selectBoardTab(1));
 const actionsTab = button(t.quickActions, () => selectBoardTab(2));
 const notesTab = button(t.notes, () => selectBoardTab(3));
-const tabs = [taskTab, instructionTab, actionsTab, notesTab];
+const QUESTIONS_TAB = 4;
+const questionsLabel = questionsCatalog(locale).tab;
+const questionsTab = button(questionsLabel, () => selectBoardTab(QUESTIONS_TAB));
+const tabs = [taskTab, instructionTab, actionsTab, notesTab, questionsTab];
 
 function setTabCount(tab: HTMLButtonElement, label: string, count: number): void {
 	const text = count ? `${label} ${count}` : label;
@@ -415,7 +421,7 @@ tabList.classList.add("board-tabs");
 tabList.setAttribute("role", "tablist");
 tabList.setAttribute("aria-label", t.boardViews);
 for (const [index, tab] of tabs.entries()) {
-	tab.id = ["tab-tasks", "tab-instructions", "tab-actions", "tab-notes"][index] ?? "";
+	tab.id = ["tab-tasks", "tab-instructions", "tab-actions", "tab-notes", "tab-questions"][index] ?? "";
 	tab.setAttribute("role", "tab");
 	tab.setAttribute("aria-selected", String(index === 0));
 	tab.tabIndex = index === 0 ? 0 : -1;
@@ -443,13 +449,16 @@ const taskPanel = element("section", undefined, "board-tab-panel");
 const instructionPanel = element("section", undefined, "board-tab-panel");
 const actionsPanel = element("section", undefined, "board-tab-panel");
 const notesPanel = element("section", undefined, "board-tab-panel");
+const questionsPanel = element("section", undefined, "board-tab-panel");
 const boardPanels = [
 	[taskPanel, taskTab],
 	[instructionPanel, instructionTab],
 	[actionsPanel, actionsTab],
 	[notesPanel, notesTab],
+	[questionsPanel, questionsTab],
 ] as const;
 for (const [panel, tab] of boardPanels) {
+	panel.hidden = tab !== taskTab;
 	panel.setAttribute("role", "tabpanel");
 	panel.setAttribute("aria-labelledby", tab.id);
 }
@@ -590,9 +599,29 @@ const noteFooter = element("footer", undefined, "board-footer");
 const noteVersion = element("small", `v${manifest.version}`, "meta");
 noteFooter.append(noteVersion);
 notesPanel.append(noteScroll, noteFooter);
+const questions = createQuestionsPanel({
+	locale,
+	call,
+	markdown: markdownBlock,
+	count: (pending) => setTabCount(questionsTab, questionsLabel, pending),
+	wake: async () => {
+		const response = await app.sendMessage(
+			{
+				role: "user",
+				content: [{ type: "text", text: questionWake }],
+			},
+			{ timeout: 10000, maxTotalTimeout: 10000 },
+		);
+		if (response.isError) throw new Error("host_rejected");
+	},
+});
+const questionsFooter = element("footer", undefined, "board-footer");
+const questionsVersion = element("small", `v${manifest.version}`, "meta");
+questionsFooter.append(questionsVersion);
+questionsPanel.append(questions.view, questionsFooter);
 const boardSurface = element("div", undefined, "board-surface");
-boardSurface.append(taskPanel, instructionPanel, actionsPanel, notesPanel);
-const actionShelfAnchors = [addRow, instructionAddRow, actionAddRow, noteVersion];
+boardSurface.append(taskPanel, instructionPanel, actionsPanel, notesPanel, questionsPanel);
+const actionShelfAnchors = [addRow, instructionAddRow, actionAddRow, noteVersion, questionsVersion];
 function placeActionShelf(): void {
 	const selected = boardPanels.findIndex(([panel]) => !panel.hidden);
 	const anchor = actionShelfAnchors[selected];
@@ -627,6 +656,8 @@ function rememberPanelView(): void {
 	const board = scope;
 	if (!board || !viewReady || !viewWritable) return;
 	const tab = boardPanels.findIndex(([panel]) => !panel.hidden);
+	// The persisted view still uses the original four-tab format read by older versions.
+	if (tab === QUESTIONS_TAB) return;
 	const scrollTop = savedScroll?.tab === tab ? savedScroll.top : (panelScrollViews[tab]?.scrollTop ?? 0);
 	const view: BoardPanelView = {
 		tab,
@@ -1231,6 +1262,7 @@ function selectBoardTab(selected: number, restoring = false): void {
 	if (selected === 1) void refreshInstructionProjects().then(refreshInstructions);
 	if (selected === 2) void refreshActions();
 	if (selected === 3) void refreshNote();
+	if (selected === QUESTIONS_TAB) void questions.refresh(true);
 }
 
 let currentNote: BoardNote | undefined;
@@ -3525,6 +3557,7 @@ async function connectBoard(binding: string): Promise<void> {
 	deferredInstruction = undefined;
 	instructionProjects = [];
 	currentInstructionProject = undefined;
+	questions.reset();
 	noteRequest++;
 	currentNote = undefined;
 	noteFormatting.hidden = true;
@@ -3578,6 +3611,7 @@ async function connectBoard(binding: string): Promise<void> {
 	quickSubmit.disabled = false;
 	for (const { toggle } of filterButtons) toggle.disabled = false;
 	void refreshActions();
+	void questions.refresh(!questionsPanel.hidden);
 	if (!taskPanel.hidden) void refresh(true, !saved);
 	if (!instructionPanel.hidden) void refreshInstructionProjects().then(refreshInstructions);
 	if (!notesPanel.hidden) void refreshNote();
@@ -3615,6 +3649,7 @@ try {
 const timer = window.setInterval(() => {
 	if (document.hidden || mutation || !viewReady) return;
 	void refreshActions();
+	void questions.refresh(!questionsPanel.hidden && !dialog.open);
 	if (dialog.open) void refreshDiscussion?.();
 	else if (!taskPanel.hidden) void refresh();
 	else if (!instructionPanel.hidden) void refreshInstructions();

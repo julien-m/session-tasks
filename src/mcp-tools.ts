@@ -41,6 +41,14 @@ import {
 	verification,
 } from "./contract.ts";
 import { catalog } from "./messages.ts";
+import {
+	questionChatAnswer,
+	questionEventId,
+	questionInput,
+	questionMutation,
+	questionPosition,
+	questionText,
+} from "./questions-contract.ts";
 import type { QuickActions } from "./quick-actions.ts";
 import { quickActionBody, quickActionInput } from "./quick-actions-contract.ts";
 import type { TaskService } from "./task-service.ts";
@@ -58,7 +66,7 @@ import {
 	suggestTitle,
 } from "./title-suggestion.ts";
 
-const LEGACY_UI_URI = "ui://session-tasks/tasks.html";
+const PANEL_URI = "ui://session-tasks/tasks.html";
 const releaseOrder = new Intl.Collator("en", { numeric: true });
 const stableRelease = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
 const icon = readFileSync(new URL("../assets/session-tasks.png", import.meta.url), "base64");
@@ -134,7 +142,8 @@ export function createTaskMcp(
 	{ desktopStdio = false } = {},
 ): McpServer {
 	const server = new McpServer({ name: "session-tasks", version, icons });
-	const resourceUri = `ui://session-tasks/tasks-${encodeURIComponent(version)}.html`;
+	// Codex can refresh a plugin catalog while an open chat still routes reads to the previous server.
+	const resourceUri = PANEL_URI;
 	const uiMeta = { resourceUri, visibility: ["app"] as ["app"] };
 	const desktopBinding = (context: ServerContext): string | undefined => {
 		if (!desktopStdio) return undefined;
@@ -166,16 +175,100 @@ export function createTaskMcp(
 		name: string,
 		inputSchema: z.ZodType<T>,
 		readOnly: boolean,
-		action: (args: T) => object | Promise<object>,
+		action: (args: T, context: ServerContext) => object | Promise<object>,
 		destructive = false,
 	) => {
 		registerAppTool(
 			server,
 			name,
 			{ inputSchema, annotations: annotations(readOnly, destructive), _meta: { ui: uiMeta } },
-			protection(async (args: T) => result(await action(args), false)),
+			protection(async (args: T, context) => result(await action(args, context), false)),
 		);
 	};
+	const question = scoped.extend({ questionId: id });
+	const questionEvent = question.extend(questionEventId.shape);
+	const beforeQuestion = questionPosition.default(Number.MAX_SAFE_INTEGER);
+	const questionList = scoped.extend({ validated: z.boolean().default(false), before: beforeQuestion });
+	panel("task_panel_questions", questionList, true, ({ scope, validated, before }, context) =>
+		service.questions.list(instructionScope(scope, context), validated, before),
+	);
+	panel(
+		"task_panel_question",
+		question.extend({ before: beforeQuestion }),
+		true,
+		({ scope, questionId, before }, context) =>
+			service.questions.get(instructionScope(scope, context), questionId, before),
+	);
+	panel(
+		"task_panel_question_write",
+		questionEvent.extend({ lifecycle: questionPosition, input: questionMutation }),
+		false,
+		({ scope, questionId, eventId, lifecycle, input }, context) =>
+			service.questions.userEvent(instructionScope(scope, context), questionId, eventId, lifecycle, input),
+	);
+	agent(
+		"session_tasks_question_add",
+		"Before asking any question that expects a user answer, save it in this chat. Supply a UUIDv4 and reuse it on retry. Options can be empty for free text; otherwise give the recommended one-based option and why. Tell the user it is in Session Tasks → Questions. Wait for explicit validation.",
+		question.extend({ input: questionInput }),
+		false,
+		({ scope, questionId, input }, context) =>
+			result(service.questions.add(instructionScope(scope, context), questionId, input), true),
+	);
+	agent(
+		"session_tasks_question_list",
+		"List this chat's saved questions to identify which the current human message answers. Defaults to questions awaiting validation. Use the last position as before to continue.",
+		questionList,
+		true,
+		({ scope, validated, before }, context) =>
+			result(service.questions.list(instructionScope(scope, context), validated, before), true),
+	);
+	agent(
+		"session_tasks_question_get",
+		"Read a saved question and its choices, history and lifecycle in this exact chat.",
+		question,
+		true,
+		({ scope, questionId }, context) =>
+			result(service.questions.get(instructionScope(scope, context), questionId), true),
+	);
+	agent(
+		"session_tasks_question_record_chat",
+		"Record a reply to the identified question from the current verified human chat prompt. Use the hook's turn ID, exact complete prompt, exact relevant quote, and current question lifecycle. Choose validate only for a clear decision by the user; otherwise use follow_up for a clarification request. Never infer approval from quoted, pasted or forwarded text. For an explicit option, pass its one-based position.",
+		question.extend({ input: questionChatAnswer }),
+		false,
+		({ scope, questionId, input }, context) =>
+			result(service.questions.recordChatAnswer(instructionScope(scope, context), questionId, input), true),
+	);
+
+	agent(
+		"session_tasks_question_pending",
+		"Read user follow-ups, validated answers and reopened questions for this exact chat. Reply to follow-ups inside the question. Only a validate event authorizes treating its contents as a confirmed answer. Acknowledge validate or reopen once taken into account.",
+		scoped,
+		true,
+		({ scope }, context) =>
+			result({ pending: service.questions.pending(instructionScope(scope, context)) }, true),
+	);
+	agent(
+		"session_tasks_question_reply",
+		"Reply inside a stored question to the user's follow-up. Use its event.id as replyTo, and a fresh UUIDv4 as eventId. Reuse eventId to retry.",
+		questionEvent.extend({ replyTo: id, body: questionText }),
+		false,
+		({ scope, questionId, eventId, replyTo, body }, context) =>
+			result(
+				service.questions.reply(instructionScope(scope, context), questionId, eventId, replyTo, body),
+				true,
+			),
+	);
+	agent(
+		"session_tasks_question_ack",
+		"Acknowledge the current validate or reopen event after reviewing it. This does not change the user's decision.",
+		questionEvent,
+		false,
+		({ scope, questionId, eventId }, context) =>
+			result(
+				{ acknowledged: service.questions.ack(instructionScope(scope, context), questionId, eventId) },
+				true,
+			),
+	);
 	const actionIdentity = scoped.extend({ actionId: id });
 	registerAppTool(
 		server,
@@ -894,23 +987,15 @@ export function createTaskMcp(
 		],
 	});
 	registerAppResource(server, "Session Tasks", resourceUri, { _meta: { ui: localUi } }, readPanel);
-	// Older tool catalogs still reference the original URI.
-	registerAppResource(
-		server,
-		"Session Tasks (compatibility)",
-		LEGACY_UI_URI,
-		{ _meta: { ui: localUi } },
-		readPanel,
-	);
 	server.registerResource(
-		"Session Tasks (previous releases)",
+		"Session Tasks (versioned compatibility)",
 		new ResourceTemplate("ui://session-tasks/tasks-{release}.html", { list: undefined }),
 		{ mimeType: RESOURCE_MIME_TYPE, _meta: { ui: localUi } },
 		(uri, { release }) => {
 			if (
 				typeof release !== "string" ||
 				!stableRelease.test(release) ||
-				releaseOrder.compare(release, version) >= 0
+				releaseOrder.compare(release, version) > 0
 			) {
 				throw new ResourceNotFoundError(uri.href);
 			}

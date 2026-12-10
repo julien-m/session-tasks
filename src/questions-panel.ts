@@ -1,0 +1,483 @@
+/** Renders the list, discussion and explicit answer form in the existing Session Tasks panel. */
+import type { z } from "zod";
+import type {
+	QuestionDetail,
+	QuestionEvent,
+	QuestionPage,
+	QuestionSummary,
+	questionMutation,
+} from "./questions-contract.ts";
+import { questionsCatalog } from "./questions-messages.ts";
+
+interface QuestionsHost {
+	call: <T>(name: string, args?: Record<string, unknown>) => Promise<T>;
+	wake: () => Promise<void>;
+	count: (pending: number) => void;
+	markdown: (text: string) => HTMLElement;
+	locale: "en" | "fr";
+}
+
+function node<K extends keyof HTMLElementTagNameMap>(
+	tag: K,
+	text?: string,
+	className?: string,
+): HTMLElementTagNameMap[K] {
+	const el = document.createElement(tag);
+	if (text) el.textContent = text;
+	if (className) el.className = className;
+	return el;
+}
+function button(text: string, click?: () => void, className = "quiet"): HTMLButtonElement {
+	const el = node("button", text, className);
+	el.type = click ? "button" : "submit";
+	if (click) el.onclick = click;
+	return el;
+}
+function time(at: number, dates: Intl.DateTimeFormat): HTMLTimeElement {
+	const date = new Date(at);
+	const el = node("time", dates.format(date), "meta");
+	el.dateTime = date.toISOString();
+	return el;
+}
+function inputLabel(text: string, field: HTMLTextAreaElement): HTMLLabelElement {
+	const label = node("label", undefined, "field");
+	label.append(node("span", text), field);
+	return label;
+}
+
+export function createQuestionsPanel(host: QuestionsHost) {
+	const t = questionsCatalog(host.locale);
+	const dates = new Intl.DateTimeFormat(host.locale, { dateStyle: "short", timeStyle: "short" });
+	const numbers = new Intl.NumberFormat(host.locale);
+	const view = node("div", undefined, "board-list questions-view");
+	const feedback = node("div", undefined, "questions-feedback");
+	feedback.setAttribute("role", "status");
+	const content = node("div", undefined, "questions-stack");
+	view.append(feedback, content);
+	let generation = 0;
+	let requesting = false;
+	let saving = false;
+	let selected: string | undefined;
+	let detail: QuestionDetail | undefined;
+	let pages: [QuestionPage, QuestionPage] | undefined;
+	let signature = "";
+	let followUp = "";
+	let answer = "";
+	let choice: number | "own" | undefined;
+	let openDiscussion = false;
+	let wakeFailed = false;
+	let unconfirmedWrite: { key: string; eventId: string } | undefined;
+
+	function showFeedback(text = ""): void {
+		feedback.replaceChildren();
+		if (text) feedback.append(node("p", text, "notice"));
+		if (wakeFailed) feedback.append(button(t.notify, () => void notify(generation)));
+	}
+	async function notify(origin: number): Promise<void> {
+		try {
+			await host.wake();
+			if (generation !== origin) return;
+			wakeFailed = false;
+			showFeedback();
+		} catch {
+			if (generation !== origin) return;
+			wakeFailed = true;
+			showFeedback(t.wakeError);
+		}
+	}
+	function reset(): void {
+		generation++;
+		requesting = false;
+		saving = false;
+		selected = undefined;
+		detail = undefined;
+		pages = undefined;
+		signature = "";
+		followUp = "";
+		answer = "";
+		choice = undefined;
+		openDiscussion = false;
+		wakeFailed = false;
+		unconfirmedWrite = undefined;
+		showFeedback();
+		content.replaceChildren(node("p", t.loading, "notice"));
+		host.count(0);
+	}
+	async function refresh(visible: boolean): Promise<void> {
+		if (requesting || saving) return;
+		requesting = true;
+		const origin = generation;
+		try {
+			const pending = await host.call<QuestionPage>("questions");
+			if (generation !== origin) return;
+			host.count(pending.pending);
+			if (!visible) return;
+			if (selected) {
+				const latest = await host.call<QuestionDetail>("question", { questionId: selected });
+				if (generation !== origin) return;
+				// Keep older pages already opened in this detail view when polling brings new messages.
+				if (detail && (detail.events.length > 30 || (!detail.more && latest.more))) {
+					const first = latest.events[0]?.position ?? Infinity;
+					latest.events = [...detail.events.filter((event) => event.position < first), ...latest.events];
+					latest.more = detail.more;
+				}
+				const next = JSON.stringify(latest);
+				if (next !== signature) {
+					if (detail && detail.lifecycle !== latest.lifecycle) {
+						answer = "";
+						choice = undefined;
+					}
+					detail = latest;
+					signature = next;
+					renderDetail();
+				}
+				return;
+			}
+			const validated = await host.call<QuestionPage>("questions", { validated: true });
+			if (generation !== origin) return;
+			const next = JSON.stringify([pending, validated]);
+			if (next === signature) return;
+			pages = [pending, validated];
+			signature = next;
+			renderList();
+		} catch {
+			if (generation === origin && visible) showFeedback(t.loadError);
+		} finally {
+			if (generation === origin) requesting = false;
+		}
+	}
+	function navigate(questionId?: string): void {
+		if (saving) return;
+		generation++;
+		requesting = false;
+		selected = questionId;
+		detail = undefined;
+		pages = undefined;
+		signature = "";
+		followUp = "";
+		answer = "";
+		choice = undefined;
+		openDiscussion = false;
+		showFeedback(wakeFailed ? t.wakeError : "");
+		content.replaceChildren(node("p", t.loading, "notice"));
+		view.scrollTop = 0;
+		void refresh(true).then(() => content.querySelector<HTMLElement>("button")?.focus());
+	}
+	function renderList(): void {
+		if (!pages) return;
+		content.replaceChildren();
+		if (!pages.some((page) => page.items.length)) {
+			content.append(node("p", t.empty, "notice"));
+			return;
+		}
+		for (const [index, page] of pages.entries()) {
+			const section = node("section", undefined, "questions-stack");
+			const caption = index ? t.validated : t.pending;
+			const heading = index ? caption : `${caption} · ${numbers.format(page.pending)}`;
+			section.append(node("h2", heading));
+			const list = node("ul", undefined, "questions-list");
+			for (const question of page.items) {
+				const row = node("li");
+				const control = button(question.title, () => navigate(question.id), "quiet question-row");
+				control.prepend(node("span", question.validated ? "✓ " : "? ", "question-row-icon"));
+				control.append(time(question.createdAt, dates));
+				row.append(control);
+				list.append(row);
+			}
+			section.append(list);
+			if (page.more) section.append(button(t.more, () => void moreRows(index, page.items)));
+			content.append(section);
+		}
+	}
+	async function moreRows(index: number, items: QuestionSummary[]): Promise<void> {
+		const origin = generation;
+		if (requesting || saving) return;
+		requesting = true;
+		try {
+			const next = await host.call<QuestionPage>("questions", {
+				validated: index === 1,
+				before: items.at(-1)?.position,
+			});
+			if (generation !== origin || !pages) return;
+			pages[index as 0 | 1] = { ...next, items: [...items, ...next.items] };
+			renderList();
+		} catch {
+			if (generation === origin) showFeedback(t.loadError);
+		} finally {
+			if (generation === origin) requesting = false;
+		}
+	}
+	async function earlier(question: QuestionDetail): Promise<void> {
+		const origin = generation;
+		if (requesting || saving) return;
+		requesting = true;
+		try {
+			const page = await host.call<QuestionDetail>("question", {
+				questionId: question.id,
+				before: question.events[0]?.position,
+			});
+			if (generation !== origin || !detail) return;
+			detail = { ...detail, more: page.more, events: [...page.events, ...detail.events] };
+			signature = JSON.stringify(detail);
+			renderDetail();
+		} catch {
+			if (generation === origin) showFeedback(t.loadError);
+		} finally {
+			if (generation === origin) requesting = false;
+		}
+	}
+
+	async function write(
+		question: QuestionDetail,
+		input: z.output<typeof questionMutation>,
+		control: HTMLButtonElement,
+	) {
+		if (saving) return;
+		const origin = ++generation;
+		const key = JSON.stringify([question.id, question.lifecycle, input]);
+		if (unconfirmedWrite?.key !== key) unconfirmedWrite = { key, eventId: crypto.randomUUID() };
+		const { eventId } = unconfirmedWrite;
+		requesting = false;
+		saving = true;
+		const form = control.form;
+		if (form) form.inert = true;
+		control.disabled = true;
+		showFeedback();
+		try {
+			const saved = await host.call<QuestionDetail>("question_write", {
+				questionId: question.id,
+				lifecycle: question.lifecycle,
+				eventId,
+				input,
+			});
+			if (generation !== origin) return;
+			unconfirmedWrite = undefined;
+			detail = saved;
+			signature = JSON.stringify(saved);
+			if (input.kind === "follow_up") followUp = "";
+			else {
+				answer = "";
+				choice = undefined;
+			}
+			renderDetail();
+			content.querySelector<HTMLElement>("h2")?.focus();
+			void notify(origin);
+		} catch {
+			if (generation === origin) showFeedback(t.saveError);
+		} finally {
+			if (generation === origin) {
+				saving = false;
+				if (form) form.inert = false;
+				control.disabled = false;
+				void refresh(true);
+			}
+		}
+	}
+	function transcript(question: QuestionDetail): HTMLElement {
+		const section = node("div", undefined, "questions-stack");
+		if (question.more) section.append(button(t.older, () => void earlier(question)));
+		for (const event of question.events) {
+			if (event.kind !== "reply" && event.kind !== "follow_up") continue;
+			const item = node("article", undefined, "question-message questions-stack");
+			const author = node("div", undefined, "group");
+			author.append(node("strong", event.kind === "reply" ? t.codex : t.you), time(event.at, dates));
+			item.append(author, host.markdown(event.body ?? ""));
+			section.append(item);
+		}
+		return section;
+	}
+	function discussion(question: QuestionDetail): HTMLElement {
+		if (question.validated) {
+			const details = node("details", undefined, "question-discussion");
+			details.open = openDiscussion;
+			details.ontoggle = () => {
+				if (details.isConnected) openDiscussion = details.open;
+			};
+			details.append(node("summary", t.viewDiscussion), transcript(question));
+			return details;
+		}
+		const section = node("section", undefined, "question-box questions-stack");
+		section.append(node("h3", t.discussion), node("p", t.discussionHelp, "meta"), transcript(question));
+		const form = node("form");
+		const text = node("textarea");
+		text.rows = 2;
+		text.maxLength = 4000;
+		text.value = followUp;
+		text.dataset.questionDraft = "discussion";
+		const send = button(t.ask);
+		send.disabled = !followUp.trim();
+		text.oninput = () => {
+			followUp = text.value;
+			send.disabled = !followUp.trim();
+		};
+		form.onsubmit = (event) => {
+			event.preventDefault();
+			if (followUp.trim()) void write(question, { kind: "follow_up", body: followUp.trim() }, send);
+		};
+		form.append(inputLabel(t.followUp, text), send);
+		section.append(form);
+		return section;
+	}
+	function choices(question: QuestionDetail, onChoice?: (value: number | "own") => void): HTMLElement {
+		const group = node("fieldset", undefined, "question-choices");
+		group.append(node("legend", t.options));
+		for (const option of question.options) {
+			const label = node("label", undefined, "question-choice");
+			const title = node("span", undefined, "questions-stack");
+			title.append(node("strong", option.label));
+			if (option.position === question.recommendedOption)
+				title.append(node("span", t.recommended, "question-recommended"));
+			if (option.description) title.append(node("span", option.description, "meta"));
+			if (onChoice) label.append(radio(option.position, onChoice));
+			label.append(title);
+			group.append(label);
+		}
+		if (question.reason) {
+			const reason = node("div", undefined, "question-reason questions-stack");
+			reason.append(node("strong", t.reason), host.markdown(question.reason));
+			group.append(reason);
+		}
+		if (onChoice && question.options.length) {
+			const own = node("label", undefined, "question-choice");
+			own.append(radio("own", onChoice), node("span", t.personalOnly));
+			group.append(own);
+		}
+		return group;
+	}
+	function radio(value: number | "own", onChoice: (value: number | "own") => void): HTMLInputElement {
+		const input = node("input");
+		input.type = "radio";
+		input.name = "question-answer-choice";
+		input.value = String(value);
+		input.checked = choice === value;
+		input.onchange = () => onChoice(value);
+		return input;
+	}
+	function answerForm(question: QuestionDetail): HTMLElement {
+		const form = node("form", undefined, "question-box question-answer");
+		const text = node("textarea");
+		text.rows = 2;
+		text.maxLength = 4000;
+		text.value = answer;
+		text.dataset.questionDraft = "answer";
+		const actions = node("div", undefined, "question-actions");
+		const confirm = button(t.confirm, undefined, "primary");
+		const canSave = () => typeof choice === "number" || !!answer.trim();
+		const check = () => {
+			confirm.disabled = !canSave();
+		};
+		text.oninput = () => {
+			answer = text.value;
+			check();
+		};
+		form.onsubmit = (event) => {
+			event.preventDefault();
+			if (!canSave()) return;
+			void write(
+				question,
+				{
+					kind: "validate",
+					option: typeof choice === "number" ? choice : undefined,
+					body: answer.trim() || undefined,
+				},
+				confirm,
+			);
+		};
+		form.append(node("h3", t.answer));
+		if (question.options.length)
+			form.append(
+				choices(question, (value) => {
+					choice = value;
+					check();
+				}),
+			);
+		actions.append(
+			button(t.later, () => navigate()),
+			confirm,
+		);
+		form.append(inputLabel(t.personal, text), actions);
+		check();
+		return form;
+	}
+	function savedAnswer(question: QuestionDetail, decision: QuestionEvent): HTMLElement {
+		const section = node("section", undefined, "question-box question-validated questions-stack");
+		section.append(node("h3", t.savedAnswer), time(decision.at, dates));
+		const option = question.options.find((item) => item.position === decision.option);
+		if (option) section.append(node("strong", option.label));
+		if (decision.body) section.append(host.markdown(decision.body));
+		return section;
+	}
+	function history(question: QuestionDetail): HTMLElement {
+		const section = node("section", undefined, "questions-stack");
+		section.append(node("h3", t.history));
+		const list = node("ul", undefined, "questions-history");
+		const add = (label: string, at: number, decision?: QuestionEvent) => {
+			const item = node("li");
+			const description = node("div", undefined, "questions-stack");
+			description.append(node("span", label));
+			if (decision) {
+				const option = question.options.find((item) => item.position === decision.option);
+				if (option) description.append(node("strong", option.label));
+				if (decision.body) description.append(host.markdown(decision.body));
+			}
+			item.append(description, time(at, dates));
+			list.append(item);
+		};
+		add(t.created, question.createdAt);
+		for (const event of question.events) {
+			if (event.kind === "validate") {
+				add(t.confirmation, event.at, event.id === question.decision?.id ? undefined : event);
+			}
+			if (event.kind === "reopen") add(t.reopened, event.at);
+		}
+		section.append(list);
+		return section;
+	}
+	function renderDetail(): void {
+		if (!detail) return;
+		const active = document.activeElement;
+		const radioValue =
+			active instanceof HTMLInputElement &&
+			content.contains(active) &&
+			active.name === "question-answer-choice"
+				? active.value
+				: undefined;
+		const draft = active instanceof HTMLTextAreaElement ? active.dataset.questionDraft : undefined;
+		const start = draft && active instanceof HTMLTextAreaElement ? active.selectionStart : 0;
+		const end = draft && active instanceof HTMLTextAreaElement ? active.selectionEnd : 0;
+		const question = detail;
+		const top = node("header", undefined, "questions-stack");
+		const heading = node("h2", question.title);
+		heading.tabIndex = -1;
+		top.append(
+			button(t.back, () => navigate()),
+			node(
+				"span",
+				question.validated ? t.confirmation : t.pending,
+				question.validated ? "question-state question-state-done" : "question-state",
+			),
+			time(question.createdAt, dates),
+			heading,
+		);
+		if (question.context) top.append(host.markdown(question.context));
+		content.replaceChildren(top);
+		if (question.decision) {
+			content.append(savedAnswer(question, question.decision));
+			if (question.options.length) {
+				const details = node("details", undefined, "question-discussion");
+				details.append(node("summary", t.options), choices(question));
+				content.append(details);
+			}
+			const reopen = button(t.reopen, () => void write(question, { kind: "reopen" }, reopen));
+			content.append(discussion(question), history(question), reopen);
+		} else content.append(discussion(question), answerForm(question), history(question));
+		if (draft) {
+			const field = content.querySelector<HTMLTextAreaElement>(`[data-question-draft="${draft}"]`);
+			field?.focus();
+			field?.setSelectionRange(start, end);
+		} else if (radioValue) {
+			content.querySelector<HTMLInputElement>(`input[value="${radioValue}"]`)?.focus();
+		}
+	}
+	return { view, reset, refresh };
+}

@@ -99,6 +99,10 @@ export class TaskService {
 		private readonly projects?: CodexProjects,
 	) {}
 
+	get questions(): TaskRepository["questions"] {
+		return this.store.questions;
+	}
+
 	/** Returns the task board capability issued to a trusted lifecycle hook. */
 	bind(threadId: string): string {
 		return this.store.bind(threadId);
