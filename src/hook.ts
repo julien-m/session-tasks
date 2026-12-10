@@ -4,7 +4,7 @@ import { z } from "zod";
 import { localCodexProjects } from "./codex-projects.ts";
 import { resumeCode, resumeCodePrefix, threadId } from "./contract.ts";
 import { catalog } from "./messages.ts";
-import { questionReview, questionWake, questionWorkflow } from "./questions-contract.ts";
+import { questionChatReview, questionReview, questionWake, questionWorkflow } from "./questions-contract.ts";
 import {
 	quickActionCodePrefix,
 	quickActionPrompt,
@@ -128,6 +128,12 @@ export function taskHook(service: TaskService, input: unknown): object {
 	const isMcpMessage = event.prompt === mcpMessage;
 	const isQuestionWake = event.prompt === questionWake;
 	const hasQuestionUpdate = service.questions.hasPending(scope);
+	const humanQuestionPrompt = !quickAction && !resuming && !isMcpMessage && !isQuestionWake;
+	const receipt = service.questions.observeChatPrompt(
+		scope,
+		humanQuestionPrompt ? event.turn_id : undefined,
+		event.prompt,
+	);
 	return {
 		hookSpecificOutput: {
 			hookEventName: event.hook_event_name,
@@ -144,6 +150,7 @@ export function taskHook(service: TaskService, input: unknown): object {
 								: "Before starting any actionable request in this chat, register each distinct requested outcome on this board with session_tasks_add, or update the matching task when revising an existing request. This applies to follow-ups and requests added while another task is in progress. Use the exact scope above. Work through the Session Tasks tools and leave the panel as the user arranged it. Leave purely informational questions and casual conversation alone.",
 				isMcpMessage ? "" : review,
 				questionWorkflow,
+				receipt && event.turn_id ? questionChatReview(event.turn_id) : "",
 				hasQuestionUpdate ? questionReview : "",
 				"Use session_tasks_add_note to keep useful context or decisions in this chat’s Notes tab. Read the current revision with session_tasks_note first. A request only to add a note needs no task registration.",
 				hasInstructions

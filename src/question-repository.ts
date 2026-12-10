@@ -1,14 +1,17 @@
 /** Scoped SQLite operations for immutable questions, discussions, and decisions. */
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { z } from "zod";
 import { TaskError } from "./contract.ts";
-import type {
-	QuestionDetail,
-	QuestionEvent,
-	QuestionPage,
-	QuestionSummary,
-	questionInput,
-	questionMutation,
+import {
+	CHAT_ANSWER_PROMPT_LIMIT,
+	type QuestionDetail,
+	type QuestionEvent,
+	type QuestionPage,
+	type QuestionSummary,
+	type questionChatAnswer,
+	type questionInput,
+	type questionMutation,
 } from "./questions-contract.ts";
 
 const PAGE_SIZE = 30;
@@ -21,6 +24,16 @@ AND (e.kind='follow_up' OR e.position=(SELECT lifecycle FROM question_summary WH
 type SummaryRow = Omit<QuestionSummary, "validated"> & { validated: 0 | 1 };
 type Input = z.output<typeof questionInput>;
 type Mutation = z.output<typeof questionMutation>;
+
+function digest(text: string): string {
+	return createHash("sha256").update(text).digest("hex");
+}
+
+function chatEventId(scope: string, turnId: string, questionId: string): string {
+	const hash = digest(JSON.stringify([scope, turnId, questionId]));
+	// UUID-compatible deterministic identity lets retries return the existing event.
+	return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
 
 export class QuestionRepository {
 	constructor(
@@ -115,6 +128,44 @@ export class QuestionRepository {
 		});
 	}
 
+	/** Replaces the receipt on a new human turn. No chat text is persisted here. */
+	observeChatPrompt(scope: string, turnId?: string, prompt?: string): boolean {
+		if (turnId && prompt?.trim() && prompt.length <= CHAT_ANSWER_PROMPT_LIMIT) {
+			const stored = this.database
+				.prepare(`INSERT INTO question_chat_prompt (scope,turn_id,digest)
+				SELECT ?,?,? WHERE EXISTS (
+					SELECT 1 FROM question_summary WHERE scope=? AND validated=0
+				)
+				ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,digest=excluded.digest`)
+				.run(scope, turnId, digest(prompt), scope);
+			if (stored.changes === 1) return true;
+		}
+		this.database.prepare("DELETE FROM question_chat_prompt WHERE scope=?").run(scope);
+		return false;
+	}
+
+	/** Saves a verbatim reply only when the hook observed the matching user prompt. */
+	recordChatAnswer(
+		scope: string,
+		questionId: string,
+		input: z.output<typeof questionChatAnswer>,
+	): QuestionDetail {
+		return this.write(() => {
+			const receipt = this.database
+				.prepare("SELECT digest FROM question_chat_prompt WHERE scope=? AND turn_id=?")
+				.get(scope, input.turnId);
+			if (receipt?.digest !== digest(input.prompt) || !input.prompt.includes(input.quote)) {
+				throw new TaskError("invalid_context");
+			}
+			const eventId = chatEventId(scope, input.turnId, questionId);
+			const mutation =
+				input.kind === "validate"
+					? ({ kind: input.kind, option: input.option, body: input.quote } as const)
+					: ({ kind: input.kind, body: input.quote } as const);
+			return this.recordUserEvent(scope, questionId, eventId, input.lifecycle, mutation);
+		});
+	}
+
 	userEvent(
 		scope: string,
 		questionId: string,
@@ -122,18 +173,26 @@ export class QuestionRepository {
 		lifecycle: number,
 		input: Mutation,
 	): QuestionDetail {
-		return this.write(() => {
-			const question = this.get(scope, questionId);
-			const body = "body" in input ? (input.body ?? null) : null;
-			const option = "option" in input ? (input.option ?? null) : null;
-			if (this.matches(questionId, eventId, input.kind, body, option, null)) return question;
-			if (question.lifecycle !== lifecycle) throw new TaskError("conflict");
-			if (question.validated !== (input.kind === "reopen")) throw new TaskError("invalid_state");
-			if (option !== null && !question.options.some((item) => item.position === option))
-				throw new TaskError("invalid_context");
-			this.insertEvent(questionId, eventId, input.kind, body, option, null);
-			return this.get(scope, questionId);
-		});
+		return this.write(() => this.recordUserEvent(scope, questionId, eventId, lifecycle, input));
+	}
+
+	private recordUserEvent(
+		scope: string,
+		questionId: string,
+		eventId: string,
+		lifecycle: number,
+		input: Mutation,
+	): QuestionDetail {
+		const question = this.get(scope, questionId);
+		const body = "body" in input ? (input.body ?? null) : null;
+		const option = "option" in input ? (input.option ?? null) : null;
+		if (this.matches(questionId, eventId, input.kind, body, option, null)) return question;
+		if (question.lifecycle !== lifecycle) throw new TaskError("conflict");
+		if (question.validated !== (input.kind === "reopen")) throw new TaskError("invalid_state");
+		if (option !== null && !question.options.some((item) => item.position === option))
+			throw new TaskError("invalid_context");
+		this.insertEvent(questionId, eventId, input.kind, body, option, null);
+		return this.get(scope, questionId);
 	}
 
 	reply(scope: string, questionId: string, eventId: string, replyTo: string, body: string): QuestionDetail {

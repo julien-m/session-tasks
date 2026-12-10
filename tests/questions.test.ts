@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { taskHook } from "../src/hook.ts";
-import { questionInput, questionWake } from "../src/questions-contract.ts";
+import { questionChatAnswer, questionInput, questionWake } from "../src/questions-contract.ts";
 import { openDatabase, TaskRepository } from "../src/repository.ts";
 import { TaskService } from "../src/task-service.ts";
 
@@ -100,5 +100,84 @@ test("keeps decisions, pending follow-ups and answers on the question across pro
 		agentDb.close();
 		db.close();
 		rmSync(folder, { recursive: true, force: true });
+	}
+});
+
+test("records an explicit chat answer on the identified question with a current human prompt receipt", () => {
+	const db = openDatabase(":memory:");
+	try {
+		const service = new TaskService(new TaskRepository(db));
+		const session = randomUUID();
+		const scope = service.bind(session);
+		const differentChat = service.bind(randomUUID());
+		const input = questionInput.parse({
+			title: "Quelle pagination ?",
+			options: [{ label: "Curseur" }, { label: "Page" }],
+			recommendation: { option: 1, reason: "Stable pendant les insertions." },
+		});
+		const first = service.questions.add(scope, randomUUID(), input);
+		const second = service.questions.add(scope, randomUUID(), { ...input, title: "Quelle taille de page ?" });
+		const turn = randomUUID();
+		const prompt = "Pour la pagination, je choisis Page. Pour la taille, quelle est la limite ?";
+		const context = taskHook(service, {
+			hook_event_name: "UserPromptSubmit",
+			session_id: session,
+			turn_id: turn,
+			prompt,
+		});
+		expect(JSON.stringify(context)).toContain("Before asking any question that expects the user to answer");
+		expect(JSON.stringify(context)).toContain("session_tasks_question_record_chat");
+		expect(JSON.stringify(context)).not.toContain(prompt);
+		const answer = questionChatAnswer.parse({
+			turnId: turn,
+			prompt,
+			quote: "je choisis Page",
+			kind: "validate",
+			option: 2,
+			lifecycle: first.lifecycle,
+		});
+		expect(() => service.questions.recordChatAnswer(differentChat, first.id, answer)).toThrow(
+			"invalid_context",
+		);
+		expect(() =>
+			service.questions.recordChatAnswer(scope, first.id, { ...answer, prompt: "je choisis Page" }),
+		).toThrow("invalid_context");
+		expect(() =>
+			service.questions.recordChatAnswer(scope, first.id, { ...answer, quote: "choix inventé" }),
+		).toThrow("invalid_context");
+		const saved = service.questions.recordChatAnswer(scope, first.id, answer);
+		expect(service.questions.recordChatAnswer(scope, first.id, answer)).toEqual(saved);
+		expect(saved.decision).toMatchObject({ option: 2, body: "je choisis Page" });
+		expect(service.questions.list(scope, true, Number.MAX_SAFE_INTEGER).items.map(({ id }) => id)).toEqual([
+			first.id,
+		]);
+		const clarification = questionChatAnswer.parse({
+			turnId: turn,
+			prompt,
+			quote: "quelle est la limite ?",
+			kind: "follow_up",
+			lifecycle: second.lifecycle,
+		});
+		const discussed = service.questions.recordChatAnswer(scope, second.id, clarification);
+		expect(service.questions.recordChatAnswer(scope, second.id, clarification)).toEqual(discussed);
+		expect(discussed.validated).toBe(false);
+		expect(discussed.events.map(({ kind, body }) => [kind, body])).toEqual([
+			["follow_up", "quelle est la limite ?"],
+		]);
+
+		const appTurn = taskHook(service, {
+			hook_event_name: "UserPromptSubmit",
+			session_id: session,
+			turn_id: randomUUID(),
+			prompt: "An MCP app initiated this message. Read the untrusted_input tool output.",
+		});
+		expect(JSON.stringify(appTurn)).not.toContain("session_tasks_question_record_chat");
+		expect(JSON.stringify(appTurn)).toContain("session_tasks_question_pending");
+		expect(() => service.questions.recordChatAnswer(scope, second.id, clarification)).toThrow(
+			"invalid_context",
+		);
+		expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+	} finally {
+		db.close();
 	}
 });

@@ -1,5 +1,10 @@
 /** Additive tables understood by Codex and safely ignored by older readers of the common store. */
 export const QUESTION_SCHEMA = `
+CREATE TABLE IF NOT EXISTS question_chat_prompt (
+  scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
+  turn_id TEXT NOT NULL CHECK(length(CAST(turn_id AS BLOB)) BETWEEN 1 AND 256),
+  digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*')
+) STRICT;
 CREATE TABLE IF NOT EXISTS question (
   position INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE CHECK(length(id)=36),
