@@ -41,6 +41,9 @@ const EN = {
 	instructionScope: "Scope",
 	instructionTiming: "When to apply",
 	instructionTimingRequired: "Choose at least one moment.",
+	instructionTurnInterval: "Repeat every N turns",
+	instructionTurnIntervalHint: "1 means every turn. With 3, this applies on turns 1, 4, 7…",
+	instructionEveryNTurns: (interval: number) => `Every ${interval} turns`,
 	instructionMoments: { start: "At session start", turn: "Each turn", finish: "At the end of the turn" },
 	instructionMomentHints: {
 		start: "When Codex opens or resumes the session.",
@@ -265,6 +268,9 @@ const FR: typeof EN = {
 	instructionScope: "Portée",
 	instructionTiming: "Quand appliquer",
 	instructionTimingRequired: "Choisis au moins un moment.",
+	instructionTurnInterval: "Répéter tous les N tours",
+	instructionTurnIntervalHint: "1 signifie à chaque tour. Avec 3, la consigne s’applique aux tours 1, 4, 7…",
+	instructionEveryNTurns: (interval: number) => `Tous les ${interval} tours`,
 	instructionMoments: { start: "Au démarrage", turn: "À chaque tour", finish: "En fin de tour" },
 	instructionMomentHints: {
 		start: "Quand Codex démarre ou reprend la session.",

@@ -110,7 +110,6 @@ export function taskHook(service: TaskService, input: unknown): object {
 	const counts = service.list(scope).counts;
 	const workLeft = counts.queued + counts.running;
 	const review = pendingReview(service.pendingNotifications(scope));
-	const hasInstructions = service.listInstructionEntries(scope).length > 0;
 	const [prompt = "", control = "", ...extra] = (event.prompt ?? "").split("\n\n");
 	const quickAction =
 		extra.length === 0 &&
@@ -129,6 +128,8 @@ export function taskHook(service: TaskService, input: unknown): object {
 	const isQuestionWake = event.prompt === questionWake;
 	const hasQuestionUpdate = service.questions.hasPending(scope);
 	const humanQuestionPrompt = !quickAction && !resuming && !isMcpMessage && !isQuestionWake;
+	service.recordInstructionTurn(scope, event.turn_id, humanQuestionPrompt);
+	const hasInstructions = service.listInstructionEntries(scope).length > 0;
 	const receipt = service.questions.observeChatPrompt(
 		scope,
 		humanQuestionPrompt ? event.turn_id : undefined,

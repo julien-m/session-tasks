@@ -1485,13 +1485,13 @@ dialog[data-layout="instruction"] h2 {
 	display: grid;
 	gap: var(--space-xs);
 }
-.instruction-timing-option label {
+.instruction-timing-option > label {
 	display: flex;
 	align-items: center;
 	gap: var(--space-sm);
 	min-block-size: 24px;
 }
-.instruction-timing-option input {
+.instruction-timing-option > :where(label) > input {
 	inline-size: 14px;
 	block-size: 14px;
 	margin: 0;
@@ -1499,6 +1499,15 @@ dialog[data-layout="instruction"] h2 {
 }
 .instruction-timing-option > .instruction-hint {
 	padding-inline-start: calc(14px + var(--space-sm));
+}
+.instruction-interval:not([hidden]) {
+	display: grid;
+	gap: var(--space-xs);
+	justify-items: start;
+	padding-inline-start: calc(14px + var(--space-sm));
+}
+.instruction-interval input {
+	inline-size: min(100%, 8rem);
 }
 .detail-footer[hidden] {
 	display: none;

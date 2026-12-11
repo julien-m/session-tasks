@@ -82,6 +82,22 @@ CREATE TABLE IF NOT EXISTS instruction_timing (
   entry_id TEXT NOT NULL PRIMARY KEY REFERENCES instruction_entry(id) ON DELETE CASCADE,
   moments INTEGER NOT NULL CHECK(moments BETWEEN 1 AND 7 AND moments<>2)
 ) STRICT;
+-- An omitted cadence row means every turn, including for previously saved instructions.
+CREATE TABLE IF NOT EXISTS instruction_turn_interval (
+  entry_id TEXT NOT NULL PRIMARY KEY REFERENCES instruction_entry(id) ON DELETE CASCADE,
+  interval INTEGER NOT NULL CHECK(interval BETWEEN 2 AND 9007199254740991)
+) STRICT;
+-- Turn receipts store host identifiers only. Internal turns have no human turn number.
+CREATE TABLE IF NOT EXISTS board_instruction_turn (
+  position INTEGER PRIMARY KEY,
+  scope TEXT NOT NULL REFERENCES board(scope) ON DELETE CASCADE,
+  turn_id TEXT NOT NULL CHECK(length(CAST(turn_id AS BLOB)) BETWEEN 1 AND 256),
+  turn_number INTEGER CHECK(turn_number BETWEEN 1 AND 9007199254740991),
+  UNIQUE(scope,turn_id)
+) STRICT;
+CREATE INDEX IF NOT EXISTS board_instruction_turn_current ON board_instruction_turn(scope,position DESC);
+CREATE INDEX IF NOT EXISTS board_instruction_turn_human ON board_instruction_turn(scope,turn_number DESC)
+  WHERE turn_number IS NOT NULL;
 CREATE TABLE IF NOT EXISTS instruction_binding (
   entry_id TEXT NOT NULL REFERENCES instruction_entry(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK(kind IN ('chat','global','project')),

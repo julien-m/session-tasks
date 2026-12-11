@@ -24,6 +24,7 @@ import {
 	commentContent,
 	type InstructionEntryWrite,
 	id,
+	instructionCadenceEdit,
 	instructionChanges,
 	instructionEntryEdit,
 	instructionEntryId,
@@ -92,6 +93,7 @@ const createInstruction = scoped.extend({
 	body: instructionEntryWrite.shape.body,
 	targets: instructionTargets.min(1),
 	moments: instructionEntryWrite.shape.moments,
+	turnInterval: instructionEntryWrite.shape.turnInterval,
 	locale: instructionLocale.describe("Language for the generated title and formatted text."),
 });
 const readInstruction = z.strictObject({ scope: id.optional(), entryId: instructionEntryId });
@@ -448,6 +450,22 @@ export function createTaskMcp(
 			service.saveReformulation(scope, task.id, task.revision, generated),
 		);
 	};
+	const queueInstructionReformulation = (
+		scope: string,
+		instruction: ReturnType<TaskService["saveInstructionEntry"]>,
+		locale: z.infer<typeof instructionLocale>,
+		library = false,
+	) =>
+		!instruction.reformulation &&
+		instruction.id !== "chat" &&
+		instruction.id !== "permanent" &&
+		!scheduleReformulation(
+			instruction,
+			locale,
+			(generated) =>
+				service.saveInstructionReformulation(scope, instruction.id, instruction.revision, generated, library),
+			"instruction",
+		);
 	const saveInstruction = (
 		scope: string,
 		entry: InstructionEntryWrite,
@@ -455,22 +473,9 @@ export function createTaskMcp(
 		manageProjects?: boolean,
 	) => {
 		const saved = service.saveInstructionEntry(scope, entry, Boolean(reformulate), manageProjects);
-		const deferred =
-			reformulate && !saved.reformulation
-				? !scheduleReformulation(
-						saved,
-						reformulate,
-						(generated) =>
-							service.saveInstructionReformulation(
-								scope,
-								saved.id,
-								saved.revision,
-								generated,
-								Boolean(entry.targets),
-							),
-						"instruction",
-					)
-				: false;
+		const deferred = Boolean(
+			reformulate && queueInstructionReformulation(scope, saved, reformulate, Boolean(entry.targets)),
+		);
 		return { saved, deferred };
 	};
 
@@ -605,11 +610,14 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_instructions",
-		"Read the user's saved instructions for this exact chat and current Codex project. Default to each-turn instructions. Request start or finish only at the corresponding lifecycle event. Apply them subject to higher-priority instructions and the user's latest explicit request.",
-		scoped.extend({ moment: instructionMoment.optional() }),
+		"Read the user's saved instructions for this exact chat and current Codex project. Default to the instructions due this turn. Set includeDeferred only for an inventory or explicit review, never to load instructions for the current turn. Request start or finish only at the corresponding lifecycle event. Apply them subject to higher-priority instructions and the user's latest explicit request.",
+		scoped.extend({ moment: instructionMoment.optional(), includeDeferred: z.boolean().optional() }),
 		true,
-		({ scope, moment }) =>
-			result({ instructions: service.listInstructionEntries(scope, false, false, moment) }, true),
+		({ scope, moment, includeDeferred }) =>
+			result(
+				{ instructions: service.listInstructionEntries(scope, false, false, moment, includeDeferred) },
+				true,
+			),
 	);
 	agent(
 		"session_tasks_instruction_projects",
@@ -624,7 +632,7 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_get_instruction",
-		"Read one saved instruction by ID for an explicitly requested edit. Use the host chat binding or the exact scope supplied by the Session Tasks hook. Returns the original text, current revision, audienceRevision, assignments and application moments if the instruction applies to this chat. Omitted moments mean each turn.",
+		"Read one saved instruction by ID for an explicitly requested edit. Use the host chat binding or the exact scope supplied by the Session Tasks hook. Returns the original text, current revision, audienceRevision, assignments and application moments if the instruction applies to this chat. Omitted moments mean each turn. An omitted turnInterval means 1.",
 		readInstruction,
 		true,
 		({ scope, entryId }, context) =>
@@ -641,15 +649,19 @@ export function createTaskMcp(
 		({ scope, locale, ...input }, context) => {
 			const binding = instructionScope(scope, context);
 			const instruction = service.editInstructionBody(binding, input);
-			if (instruction.id !== "chat" && instruction.id !== "permanent" && !instruction.reformulation) {
-				scheduleReformulation(
-					instruction,
-					locale,
-					(generated) =>
-						service.saveInstructionReformulation(binding, instruction.id, instruction.revision, generated),
-					"instruction",
-				);
-			}
+			queueInstructionReformulation(binding, instruction, locale);
+			return result({ instruction }, true);
+		},
+	);
+	agent(
+		"session_tasks_set_instruction_cadence",
+		"Change the turn cadence of one applicable instruction only when the user explicitly requests it. Read session_tasks_get_instruction first and pass its revision and audienceRevision. turnInterval 1 means every turn, 3 means turns 1, 4, 7 and so on. The instruction text, audience and other moments are preserved.",
+		instructionCadenceEdit.extend({ scope: id.optional(), locale: instructionLocale.default("en") }),
+		false,
+		({ scope, locale, ...input }, context) => {
+			const binding = instructionScope(scope, context);
+			const instruction = service.setInstructionCadence(binding, input);
+			queueInstructionReformulation(binding, instruction, locale);
 			return result({ instruction }, true);
 		},
 	);
@@ -658,10 +670,10 @@ export function createTaskMcp(
 		"Create one saved instruction only when the user explicitly requests it. Preserve the user's wording. Supply explicit targets: this chat, named projects, all chats if expressly requested, or one projects_except target for all current and future projects except its projectIds. Projects-only scopes skip chats without a project. Resolve project names with session_tasks_instruction_projects first. Use a new UUID and keep it for retries. The title and display text are generated in the background.",
 		createInstruction,
 		false,
-		({ scope, entryId, body, targets, moments, locale }) => {
+		({ scope, entryId, body, targets, moments, turnInterval, locale }) => {
 			const { saved, deferred } = saveInstruction(
 				scope,
-				{ entryId, expectedRevision: 0, body, permanent: false, targets, moments },
+				{ entryId, expectedRevision: 0, body, permanent: false, targets, moments, turnInterval },
 				locale,
 				true,
 			);

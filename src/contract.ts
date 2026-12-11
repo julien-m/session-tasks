@@ -84,6 +84,7 @@ export const instructionMomentFlags = { start: 1, turn: 2, finish: 4 } satisfies
 	InstructionMoment,
 	number
 >;
+export const instructionTurnInterval = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 export const instructionEntryId = z.union([id, z.enum(["chat", "permanent"])]);
 export const instructionProjectId = z.uuid();
 export const MAX_INSTRUCTION_TARGETS = 100;
@@ -131,6 +132,10 @@ export const instructionEntryEdit = z.strictObject({
 	body: instructionEntryBody,
 });
 export type InstructionEntryEdit = z.infer<typeof instructionEntryEdit>;
+export const instructionCadenceEdit = instructionEntryEdit.omit({ body: true }).extend({
+	turnInterval: instructionTurnInterval,
+});
+export type InstructionCadenceEdit = z.infer<typeof instructionCadenceEdit>;
 
 export const instructionEntryWrite = z
 	.object({
@@ -141,9 +146,14 @@ export const instructionEntryWrite = z
 		projectId: instructionProjectId.optional(),
 		targets: instructionTargets.optional(),
 		moments: instructionMoments.optional(),
+		turnInterval: instructionTurnInterval.optional(),
 		replaceTargetsFrom: z.array(instructionTarget).refine(distinctInstructionTargets).optional(),
 	})
 	.refine(({ permanent, projectId }) => !permanent || !projectId)
+	.refine(
+		({ moments, turnInterval }) =>
+			!turnInterval || turnInterval === 1 || !moments || moments.includes("turn"),
+	)
 	.refine(
 		({ replaceTargetsFrom, targets, expectedRevision }) =>
 			replaceTargetsFrom === undefined || (expectedRevision > 0 && Boolean(targets?.length)),
@@ -158,6 +168,7 @@ export interface InstructionEntry {
 	bindings?: InstructionBinding[];
 	createdAt?: number;
 	moments?: InstructionMoment[];
+	turnInterval?: number;
 }
 export const MAX_COMMENT_BYTES = 8192;
 export const commentBody = textBytes(MAX_COMMENT_BYTES).refine((value) => value.trim().length > 0);

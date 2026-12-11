@@ -1,6 +1,6 @@
 {
 	"name": "session-tasks",
-	"version": "0.17.2",
+	"version": "0.18.0",
 	"description": "A persistent per-chat task queue for Codex Desktop",
 	"scripts": {
 		"typecheck": "tsc --noEmit",

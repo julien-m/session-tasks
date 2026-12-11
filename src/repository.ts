@@ -14,6 +14,7 @@ import {
 	type BoardPanelView,
 	commentBody,
 	type InstructionBinding,
+	type InstructionCadenceEdit,
 	type InstructionChanges,
 	type InstructionEntry,
 	type InstructionEntryEdit,
@@ -559,6 +560,18 @@ export class TaskRepository {
 	}
 
 	/** Older documents remain editable and are projected alongside current bindings. */
+	/** A retried host event retains its ordinal and cannot replace a newer active turn. */
+	recordInstructionTurn(scope: string, turnId: string | undefined, human: boolean): void {
+		this.database
+			.prepare(`INSERT INTO board_instruction_turn(scope,turn_id,turn_number)
+				VALUES (?, ?, CASE WHEN ? THEN COALESCE((
+					SELECT MAX(turn_number) FROM board_instruction_turn
+					WHERE scope=? AND turn_number IS NOT NULL
+				),0)+1 ELSE NULL END)
+				ON CONFLICT(scope,turn_id) DO NOTHING`)
+			.run(scope, turnId ?? randomUUID(), Number(human), scope);
+	}
+
 	listInstructionEntries(
 		scope: string,
 		presented = false,
@@ -567,6 +580,7 @@ export class TaskRepository {
 		library = false,
 		moment?: InstructionMoment,
 		entryId?: InstructionEntry["id"],
+		includeDeferred = false,
 	): PresentedInstruction[] {
 		this.assertScope(scope);
 		const formatColumns = presented ? "f.title,f.body formattedBody" : "NULL title,NULL formattedBody";
@@ -574,17 +588,18 @@ export class TaskRepository {
 			? "LEFT JOIN instruction_reformulation f ON f.entry_id=e.id AND f.revision=e.revision"
 			: "";
 		const rows = this.database
-			.prepare(`SELECT id,revision,body,permanent,projectId,title,formattedBody,createdAt,moments FROM (
-				SELECT 'chat' id,revision,body,0 permanent,NULL projectId,-2 ordinal,NULL title,NULL formattedBody,NULL createdAt,$turn moments
+			.prepare(`SELECT id,revision,body,permanent,projectId,title,formattedBody,createdAt,moments,turnInterval FROM (
+				SELECT 'chat' id,revision,body,0 permanent,NULL projectId,-2 ordinal,NULL title,NULL formattedBody,NULL createdAt,$turn moments,1 turnInterval
 				FROM board_instructions WHERE scope=$scope AND body!=''
 				UNION ALL
-				SELECT 'permanent',revision,body,1,NULL,-1,NULL,NULL,NULL,$turn FROM permanent_instructions WHERE singleton=1 AND body!=''
+				SELECT 'permanent',revision,body,1,NULL,-1,NULL,NULL,NULL,$turn,1 FROM permanent_instructions WHERE singleton=1 AND body!=''
 				UNION ALL
 				SELECT e.id,e.revision,e.body,
 					EXISTS(SELECT 1 FROM instruction_binding b WHERE b.entry_id=e.id AND b.kind='global'),
 					(SELECT MIN(b.target) FROM instruction_binding b WHERE b.entry_id=e.id AND b.kind='project'),
-					e.ordinal,${formatColumns},e.created_at,COALESCE(timing.moments,$turn)
+					e.ordinal,${formatColumns},e.created_at,COALESCE(timing.moments,$turn),COALESCE(cadence.interval,1)
 				FROM instruction_entry e LEFT JOIN instruction_timing timing ON timing.entry_id=e.id
+				LEFT JOIN instruction_turn_interval cadence ON cadence.entry_id=e.id
 				${formatJoin} WHERE e.removed=0 AND ($library=1 OR EXISTS (
 					SELECT 1 FROM instruction_binding b WHERE b.entry_id=e.id AND (
 						b.kind='global' OR (b.kind='chat' AND b.target=$scope) OR
@@ -599,6 +614,10 @@ export class TaskRepository {
 					)
 				))
 			) WHERE ($moment IS NULL OR (moments & $moment)<>0) AND ($entryId IS NULL OR id=$entryId)
+			AND ($dueOnly=0 OR turnInterval=1 OR (
+				SELECT (turn_number-1) % turnInterval=0 FROM board_instruction_turn
+				WHERE scope=$scope ORDER BY position DESC LIMIT 1
+			))
 			ORDER BY CASE WHEN $library=1 AND createdAt IS NULL THEN 1 ELSE 0 END,
 				CASE WHEN $library=1 THEN -ordinal ELSE ordinal END`)
 			.all({
@@ -609,6 +628,7 @@ export class TaskRepository {
 				$turn: instructionMomentFlags.turn,
 				$moment: moment ? instructionMomentFlags[moment] : null,
 				$entryId: entryId ?? null,
+				$dueOnly: Number(moment === "turn" && !includeDeferred),
 			}) as unknown as Array<
 			Omit<InstructionEntry, "permanent" | "projectId" | "createdAt" | "moments"> & {
 				permanent: 0 | 1;
@@ -617,27 +637,31 @@ export class TaskRepository {
 				formattedBody: string | null;
 				createdAt: number | null;
 				moments: number;
+				turnInterval: number;
 			}
 		>;
-		return rows.map(({ permanent, projectId, title, formattedBody, createdAt, moments, ...entry }) => ({
-			...entry,
-			permanent: Boolean(permanent),
-			...(projectId ? { projectId } : {}),
-			...(moments !== instructionMomentFlags.turn
-				? {
-						moments: instructionMoment.options.filter(
-							(value) => (moments & instructionMomentFlags[value]) !== 0,
-						),
-					}
-				: {}),
-			...(library || entryId
-				? {
-						bindings: this.instructionBindings(scope, entry.id),
-						...(createdAt !== null ? { createdAt } : {}),
-					}
-				: {}),
-			...(title && formattedBody ? { reformulation: { title, body: formattedBody } } : {}),
-		}));
+		return rows.map(
+			({ permanent, projectId, title, formattedBody, createdAt, moments, turnInterval, ...entry }) => ({
+				...entry,
+				permanent: Boolean(permanent),
+				...(projectId ? { projectId } : {}),
+				...(turnInterval > 1 && moments & instructionMomentFlags.turn ? { turnInterval } : {}),
+				...(moments !== instructionMomentFlags.turn
+					? {
+							moments: instructionMoment.options.filter(
+								(value) => (moments & instructionMomentFlags[value]) !== 0,
+							),
+						}
+					: {}),
+				...(library || entryId
+					? {
+							bindings: this.instructionBindings(scope, entry.id),
+							...(createdAt !== null ? { createdAt } : {}),
+						}
+					: {}),
+				...(title && formattedBody ? { reformulation: { title, body: formattedBody } } : {}),
+			}),
+		);
 	}
 
 	/** Reads one instruction that applies to the chat, regardless of lifecycle moment. */
@@ -661,7 +685,15 @@ export class TaskRepository {
 			? this.instructionBindingRows(entryId)
 			: entry.bindings;
 		const audienceRevision = createHash("sha256")
-			.update(JSON.stringify([scope, entryId, bindings, entry.moments]))
+			.update(
+				JSON.stringify([
+					scope,
+					entryId,
+					bindings,
+					entry.moments,
+					...(entry.turnInterval ? [entry.turnInterval] : []),
+				]),
+			)
 			.digest("hex");
 		return { ...entry, audienceRevision };
 	}
@@ -692,6 +724,61 @@ export class TaskRepository {
 					.run(body, revision, entryId);
 			}
 			this.checkInstructionCapacity();
+			return this.readApplicableInstruction(scope, entryId, projectId);
+		});
+	}
+
+	private writeInstructionTurnInterval(entryId: string, interval: number): void {
+		if (interval === 1) {
+			this.database.prepare("DELETE FROM instruction_turn_interval WHERE entry_id=?").run(entryId);
+		} else {
+			this.database
+				.prepare(`INSERT INTO instruction_turn_interval VALUES (?,?)
+					ON CONFLICT(entry_id) DO UPDATE SET interval=excluded.interval`)
+				.run(entryId, interval);
+		}
+	}
+
+	setInstructionCadence(
+		scope: string,
+		input: InstructionCadenceEdit,
+		projectId?: string,
+	): PresentedInstruction {
+		const { entryId, expectedRevision, expectedAudienceRevision, turnInterval } = input;
+		const check = (current: ApplicableInstruction) => {
+			if (current.revision !== expectedRevision || current.audienceRevision !== expectedAudienceRevision)
+				throw new TaskError("conflict");
+			if (turnInterval > 1 && current.moments && !current.moments.includes("turn"))
+				throw new TaskError("invalid_context");
+		};
+		if (entryId === "chat" || entryId === "permanent") {
+			const current = this.getApplicableInstruction(scope, entryId, projectId);
+			check(current);
+			if (turnInterval === 1) return current;
+			// A legacy document has a fixed audience. The shared write rechecks its revision before materializing it.
+			return this.saveInstructionEntry(
+				scope,
+				{
+					entryId,
+					expectedRevision,
+					body: current.body,
+					permanent: current.permanent,
+					targets: [],
+					turnInterval,
+				},
+				true,
+			);
+		}
+		return this.write(() => {
+			const current = this.readApplicableInstruction(scope, entryId, projectId);
+			check(current);
+			if ((current.turnInterval ?? 1) === turnInterval) return current;
+			const revision = current.revision + 1;
+			this.database.prepare("UPDATE instruction_entry SET revision=? WHERE id=?").run(revision, entryId);
+			this.database
+				.prepare("UPDATE instruction_reformulation SET revision=? WHERE entry_id=? AND revision=?")
+				.run(revision, entryId, current.revision);
+			this.writeInstructionTurnInterval(entryId, turnInterval);
 			return this.readApplicableInstruction(scope, entryId, projectId);
 		});
 	}
@@ -786,8 +873,17 @@ export class TaskRepository {
 		now = Date.now(),
 	): PresentedInstruction {
 		return this.write(() => {
-			const { entryId, expectedRevision, body, permanent, projectId, targets, replaceTargetsFrom, moments } =
-				input;
+			const {
+				entryId,
+				expectedRevision,
+				body,
+				permanent,
+				projectId,
+				targets,
+				replaceTargetsFrom,
+				moments,
+				turnInterval,
+			} = input;
 			const current = this.listInstructionEntries(scope, true, undefined, manageProjects, !!targets).find(
 				(entry) => entry.id === entryId,
 			);
@@ -819,9 +915,14 @@ export class TaskRepository {
 				values.reduce((flags, value) => flags | instructionMomentFlags[value], 0);
 			const priorMoments = current?.moments ? toFlags(current.moments) : instructionMomentFlags.turn;
 			const nextMoments = moments ? toFlags(moments) : priorMoments;
+			if (turnInterval && turnInterval > 1 && !(nextMoments & instructionMomentFlags.turn))
+				throw new TaskError("invalid_context");
+			const priorInterval = current?.turnInterval ?? 1;
+			const nextInterval = nextMoments & instructionMomentFlags.turn ? (turnInterval ?? priorInterval) : 1;
 			const same =
 				current?.body === body &&
 				priorMoments === nextMoments &&
+				priorInterval === nextInterval &&
 				(sameTargets || (preserveBindings && expectedRevision > 0));
 			if (expectedRevision === 0 && current && same) return current;
 			if ((current?.revision ?? 0) !== expectedRevision) throw new TaskError("conflict");
@@ -833,6 +934,7 @@ export class TaskRepository {
 				!targets &&
 				!projectId &&
 				nextMoments === instructionMomentFlags.turn &&
+				nextInterval === 1 &&
 				current?.permanent === permanent
 			) {
 				this.writeInstructionDocument(scope, entryId, current.revision + 1, body);
@@ -874,6 +976,7 @@ export class TaskRepository {
 					.run(savedId, nextMoments);
 			else if (priorMoments !== nextMoments)
 				this.database.prepare("DELETE FROM instruction_timing WHERE entry_id=?").run(savedId);
+			this.writeInstructionTurnInterval(savedId, nextInterval);
 			this.checkInstructionCapacity();
 			const saved = this.listInstructionEntries(scope, true, undefined, true, true).find(
 				(entry) => entry.id === savedId,
@@ -967,6 +1070,7 @@ export class TaskRepository {
 			if (!deleted.changes) throw new TaskError("conflict");
 			this.database.prepare("DELETE FROM instruction_reformulation WHERE entry_id=?").run(entryId);
 			this.database.prepare("DELETE FROM instruction_timing WHERE entry_id=?").run(entryId);
+			this.writeInstructionTurnInterval(entryId, 1);
 		});
 	}
 

@@ -1201,16 +1201,24 @@ function instructionBindingName(binding: InstructionBinding): string {
 	return binding.kind === "global" ? t.instructionsAllChats : t.instructionsThisChat;
 }
 
+function instructionTimingLabel(entry: PresentedInstruction): string {
+	return (entry.moments ?? ["turn"])
+		.map((moment) =>
+			moment === "turn" && entry.turnInterval
+				? t.instructionEveryNTurns(entry.turnInterval)
+				: t.instructionMoments[moment],
+		)
+		.join(" · ");
+}
+
 function instructionBadges(entry: PresentedInstruction): HTMLDivElement {
 	const badges = group();
 	badges.classList.add("instruction-badges");
 	for (const binding of entry.bindings ?? [])
 		badges.append(element("span", instructionBindingName(binding), "meta"));
 	if (!badges.hasChildNodes()) badges.append(element("span", t.instructionUnassigned, "meta"));
-	if (entry.moments)
-		badges.append(
-			element("span", entry.moments.map((value) => t.instructionMoments[value]).join(" · "), "meta"),
-		);
+	if (entry.moments || entry.turnInterval)
+		badges.append(element("span", instructionTimingLabel(entry), "meta"));
 	return badges;
 }
 
@@ -1852,12 +1860,8 @@ function showInstructionDetails(entry: PresentedInstruction): void {
 	const body = formatted && keepsMarkdownLinks(entry.body, formatted) ? formatted : entry.body;
 	content.append(element("h3", t.instructionContent), markdownBlock(body));
 	dialogContent.append(instructionBadges(entry), content);
-	const moments = entry.moments ?? ["turn"];
 	const timing = element("section", undefined, "instruction-reading");
-	timing.append(
-		element("h3", t.instructionTiming),
-		element("p", moments.map((value) => t.instructionMoments[value]).join(" · ")),
-	);
+	timing.append(element("h3", t.instructionTiming), element("p", instructionTimingLabel(entry)));
 	dialogContent.append(timing);
 	const bindings = element("div", undefined, "instruction-bindings");
 	for (const binding of entry.bindings ?? []) {
@@ -2244,6 +2248,24 @@ function showInstructionEditor(entry?: PresentedInstruction, initialContext?: Tr
 	timingNotice.hidden = true;
 	timingNotice.id = "instruction-timing-required";
 	timingNotice.setAttribute("role", "status");
+	const interval = element("input");
+	interval.type = "number";
+	interval.name = "turnInterval";
+	interval.min = "1";
+	interval.max = String(Number.MAX_SAFE_INTEGER);
+	interval.step = "1";
+	interval.required = true;
+	interval.value = String(entry?.turnInterval ?? 1);
+	const intervalHint = element("span", t.instructionTurnIntervalHint, "instruction-hint");
+	intervalHint.id = "instruction-interval-hint";
+	interval.setAttribute("aria-describedby", intervalHint.id);
+	const intervalField = element("div", undefined, "instruction-interval");
+	intervalField.append(field(t.instructionTurnInterval, interval), intervalHint);
+	const updateInterval = () => {
+		intervalField.hidden = !moments.has("turn");
+		interval.disabled = intervalField.hidden;
+	};
+	updateInterval();
 	const momentFields = element("div", undefined, "instruction-timing-options");
 	timing.append(element("legend", t.instructionTiming), momentFields, timingNotice);
 	timing.setAttribute("aria-describedby", timingNotice.id);
@@ -2259,10 +2281,12 @@ function showInstructionEditor(entry?: PresentedInstruction, initialContext?: Tr
 		label.append(option, element("span", t.instructionMoments[value]));
 		const row = element("div", undefined, "instruction-timing-option");
 		row.append(label, hint);
+		if (value === "turn") row.append(intervalField);
 		momentFields.append(row);
 		option.onchange = () => {
 			if (option.checked) moments.add(value);
 			else moments.delete(value);
+			updateInterval();
 			updateSave();
 		};
 	}
@@ -2395,6 +2419,7 @@ function showInstructionEditor(entry?: PresentedInstruction, initialContext?: Tr
 			permanent: false,
 			targets: !entry || scopeEdited ? selected : [],
 			moments: [...moments],
+			turnInterval: interval.disabled ? 1 : interval.valueAsNumber,
 			...(entry && scopeEdited ? { replaceTargetsFrom: existingTargets } : {}),
 		});
 		if (!checked.success) {

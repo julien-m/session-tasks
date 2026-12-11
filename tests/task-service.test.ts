@@ -761,6 +761,104 @@ test("keeps reformulation through metadata edits, even if generation completes a
 	expect(service.get(scope, task.id).body).toBe(input.body);
 });
 
+test("applies periodic instructions on human turns 1, 4 and 7 per chat, including after reload", () => {
+	const folder = mkdtempSync(join(tmpdir(), "session-tasks-cadence-"));
+	resources.push(() => rmSync(folder, { recursive: true, force: true }));
+	const path = join(folder, "tasks.sqlite3");
+	let { service } = harness(path);
+	const chat = randomUUID();
+	const other = randomUUID();
+	const scope = service.bind(chat);
+	const otherScope = service.bind(other);
+	const entry = service.saveInstructionEntry(scope, {
+		entryId: randomUUID(),
+		expectedRevision: 0,
+		body: "Review documentation periodically.",
+		permanent: true,
+		moments: ["start", "turn", "finish"],
+		turnInterval: 3,
+	});
+	const submit = (session_id: string, turn_id: string, prompt = "Continue.") =>
+		JSON.stringify(taskHook(service, { hook_event_name: "UserPromptSubmit", session_id, turn_id, prompt }));
+	const due = (binding: string) => service.listInstructionEntries(binding).map(({ id }) => id);
+	expect(due(scope)).toEqual([]);
+	expect(service.listInstructionEntries(scope, false, false, "turn", true)).toEqual([entry]);
+	expect(service.listInstructionEntries(scope, false, false, "start")).toEqual([entry]);
+	expect(service.listInstructionEntries(scope, false, false, "finish")).toEqual([entry]);
+	const turns = Array.from({ length: 7 }, () => randomUUID());
+	for (const [index, turnId] of turns.entries()) {
+		if (index === 2) ({ service } = harness(path));
+		const output = submit(chat, turnId);
+		if (index % 3 === 0) {
+			expect(due(scope)).toEqual([entry.id]);
+			expect(output).toContain("at the start of this turn");
+		} else {
+			expect(due(scope)).toEqual([]);
+			expect(output).toContain("Discard each-turn instruction lists");
+		}
+		submit(chat, turnId);
+		expect(due(scope)).toEqual(index % 3 === 0 ? [entry.id] : []);
+		if (index === 0) {
+			submit(chat, randomUUID(), "An MCP app initiated this message. Read the untrusted_input tool output.");
+			expect(due(scope)).toEqual([]);
+			submit(chat, turnId);
+			expect(due(scope)).toEqual([]);
+			submit(other, randomUUID());
+			expect(due(otherScope)).toEqual([entry.id]);
+		}
+	}
+});
+
+test("changes only instruction cadence with a revision check and preserves untimed instructions", () => {
+	const { service, scope } = harness();
+	const existing = service.saveInstructionEntry(scope, {
+		entryId: randomUUID(),
+		expectedRevision: 0,
+		body: "Keep my exact wording.",
+		permanent: false,
+		moments: ["turn", "finish"],
+	});
+	const current = service.getApplicableInstruction(scope, existing.id);
+	const change = {
+		entryId: current.id,
+		expectedRevision: current.revision,
+		expectedAudienceRevision: current.audienceRevision,
+		turnInterval: 4,
+	};
+	const edited = service.setInstructionCadence(scope, change);
+	expect(edited).toMatchObject({
+		id: current.id,
+		body: current.body,
+		moments: ["turn", "finish"],
+		turnInterval: 4,
+		bindings: [{ kind: "chat" }],
+	});
+	expect(service.listInstructionEntries(scope, false, false, "finish")).toMatchObject([
+		{ id: edited.id, turnInterval: 4 },
+	]);
+	expect(() => service.setInstructionCadence(scope, change)).toThrow("conflict");
+	const latest = service.getApplicableInstruction(scope, edited.id);
+	expect(
+		service.setInstructionCadence(scope, {
+			...change,
+			expectedRevision: latest.revision,
+			expectedAudienceRevision: latest.audienceRevision,
+			turnInterval: 1,
+		}).turnInterval,
+	).toBeUndefined();
+	expect(service.listInstructionEntries(scope)).toMatchObject([{ id: current.id, body: current.body }]);
+	expect(() =>
+		service.saveInstructionEntry(scope, {
+			entryId: randomUUID(),
+			expectedRevision: 0,
+			body: "Finish only.",
+			permanent: false,
+			moments: ["finish"],
+			turnInterval: 3,
+		}),
+	).toThrow("invalid_context");
+});
+
 test("lists individual instructions including legacy text, and isolates changes to the selected scope", () => {
 	const { service, scope } = harness();
 	const otherThread = randomUUID();

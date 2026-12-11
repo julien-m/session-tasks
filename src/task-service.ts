@@ -12,12 +12,14 @@ import {
 	boardNote,
 	commentBody,
 	commentContent,
+	type InstructionCadenceEdit,
 	type InstructionChanges,
 	type InstructionEntry,
 	type InstructionEntryEdit,
 	type InstructionEntryWrite,
 	type InstructionMoment,
 	type InstructionTarget,
+	instructionCadenceEdit,
 	instructionChanges,
 	instructionEntryEdit,
 	instructionEntryWrite,
@@ -174,11 +176,16 @@ export class TaskService {
 		return this.projects?.list() ?? [];
 	}
 
+	recordInstructionTurn(scope: string, turnId: string | undefined, human: boolean): void {
+		this.store.recordInstructionTurn(scope, turnId, human);
+	}
+
 	listInstructionEntries(
 		scope: string,
 		presented = false,
 		manageProjects = false,
 		moment: InstructionMoment = "turn",
+		includeDeferred = false,
 	): PresentedInstruction[] {
 		const projectId = presented ? undefined : this.projects?.forThread(this.store.threadForScope(scope));
 		return this.store.listInstructionEntries(
@@ -188,6 +195,8 @@ export class TaskService {
 			manageProjects,
 			false,
 			presented ? undefined : moment,
+			undefined,
+			includeDeferred,
 		);
 	}
 
@@ -219,6 +228,12 @@ export class TaskService {
 			manageProjects,
 			this.now(),
 		);
+	}
+
+	setInstructionCadence(scope: string, input: InstructionCadenceEdit): PresentedInstruction {
+		const checked = instructionCadenceEdit.safeParse(input);
+		if (!checked.success) throw new TaskError("invalid_context");
+		return this.store.setInstructionCadence(scope, checked.data, this.instructionProjectForScope(scope));
 	}
 
 	listInstructionLibrary(scope: string): PresentedInstruction[] {
