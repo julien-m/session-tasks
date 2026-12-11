@@ -54,16 +54,18 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	const feedback = node("div", undefined, "questions-feedback");
 	feedback.setAttribute("role", "status");
 	const content = node("div", undefined, "questions-stack");
-	const filterBar = node("div", undefined, "filter-buttons board-filters");
-	filterBar.setAttribute("role", "group");
-	filterBar.setAttribute("aria-label", t.filterGroup);
+	const filterBar = node("div", undefined, "group board-filters");
+	const filterControls = node("div", undefined, "filter-buttons");
+	filterControls.setAttribute("role", "group");
+	filterControls.setAttribute("aria-label", t.filterGroup);
+	filterBar.append(filterControls);
 	filterBar.hidden = true;
 	const filterButtons = (["all", "pending", "validated"] as const).map((value) => {
 		const toggle = button(t.filters[value], () => void selectFilter(value));
-		filterBar.append(toggle);
+		filterControls.append(toggle);
 		return { value, toggle };
 	});
-	view.append(feedback, filterBar, content);
+	view.append(feedback, content);
 	let generation = 0;
 	let filter: QuestionFilter = "all";
 	let filterLoaded = false;
@@ -618,5 +620,5 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			content.querySelector<HTMLButtonElement>(`button[data-question-option="${activeOption}"]`)?.focus();
 		}
 	}
-	return { view, reset, refresh, flushFilter: () => filterWrite };
+	return { view, filterBar, reset, refresh, flushFilter: () => filterWrite };
 }

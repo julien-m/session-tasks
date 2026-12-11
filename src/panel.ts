@@ -616,7 +616,7 @@ const questions = createQuestionsPanel({
 });
 const questionsFooter = element("footer", undefined, "board-footer");
 const questionsVersion = element("small", `v${manifest.version}`, "meta");
-questionsFooter.append(questionsVersion);
+questionsFooter.append(questions.filterBar, questionsVersion);
 questionsPanel.append(questions.view, questionsFooter);
 const boardSurface = element("div", undefined, "board-surface");
 boardSurface.append(taskPanel, instructionPanel, actionsPanel, notesPanel, questionsPanel);
@@ -624,9 +624,12 @@ const actionShelfAnchors = [addRow, instructionAddRow, actionAddRow, noteVersion
 function placeActionShelf(): void {
 	const selected = boardPanels.findIndex(([panel]) => !panel.hidden);
 	const anchor = actionShelfAnchors[selected];
-	if (!anchor || actionShelf.nextElementSibling === anchor) return;
+	if (!anchor) return;
+	const afterVersion = selected === QUESTIONS_TAB;
+	if ((afterVersion ? actionShelf.previousElementSibling : actionShelf.nextElementSibling) === anchor) return;
 	const focused = document.activeElement;
-	anchor.before(actionShelf);
+	if (afterVersion) anchor.after(actionShelf);
+	else anchor.before(actionShelf);
 	if (focused instanceof HTMLElement && actionShelf.contains(focused)) focused.focus();
 }
 placeActionShelf();

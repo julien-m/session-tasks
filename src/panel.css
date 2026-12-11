@@ -523,6 +523,9 @@ img {
 	padding: var(--space-xs);
 	min-block-size: 32px;
 }
+.board-filters[hidden] {
+	display: none;
+}
 .board-filters button {
 	min-block-size: 24px;
 	font-size: 0.8rem;
@@ -1516,9 +1519,6 @@ dialog[data-layout="instruction"] h2 {
 	overflow-wrap: anywhere;
 }
 
-.questions-view > .filter-buttons[hidden] {
-	display: none;
-}
 .questions-view .questions-stack {
 	display: flex;
 	flex-direction: column;
