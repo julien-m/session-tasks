@@ -475,10 +475,27 @@ export function createQuestionsPanel(host: QuestionsHost) {
 				action.dataset.questionOption = String(option.position);
 			}
 			const title = node("span", undefined, "questions-stack");
-			title.append(node("strong", option.label));
-			if (option.position === question.recommendedOption)
-				title.append(node("span", t.recommended, "question-recommended"));
-			if (option.description) title.append(node("span", option.description, "meta"));
+			const optionId = `question-option-${question.id}-${option.position}`;
+			const label = node("strong", option.label);
+			label.id = optionId;
+			title.append(label);
+			const detailIds: string[] = [];
+			if (option.position === question.recommendedOption) {
+				const recommended = node("span", t.recommended, "question-recommended");
+				recommended.id = `${optionId}-recommended`;
+				detailIds.push(recommended.id);
+				title.append(recommended);
+			}
+			if (option.description) {
+				const description = node("span", option.description, "question-choice-description");
+				description.id = `${optionId}-description`;
+				detailIds.push(description.id);
+				title.append(description);
+			}
+			if (editable) {
+				action.setAttribute("aria-labelledby", label.id);
+				if (detailIds.length) action.setAttribute("aria-describedby", detailIds.join(" "));
+			}
 			action.append(title);
 			group.append(action);
 		}

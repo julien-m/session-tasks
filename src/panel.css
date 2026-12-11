@@ -1629,6 +1629,10 @@ dialog[data-layout="instruction"] h2 {
 	gap: var(--space-sm);
 	align-items: start;
 }
+.question-choice-description {
+	white-space: pre-line;
+	text-wrap: pretty;
+}
 .question-choice[type="submit"] {
 	text-align: start;
 	inline-size: 100%;

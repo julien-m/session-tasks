@@ -43,6 +43,7 @@ import {
 } from "./contract.ts";
 import { catalog } from "./messages.ts";
 import {
+	questionAuthoring,
 	questionChatAnswer,
 	questionEventId,
 	questionFilter,
@@ -229,7 +230,7 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_add",
-		"Before asking any question that expects a user answer, save it in this chat. Supply a UUIDv4 and reuse it on retry. Options can be empty for free text; otherwise give the recommended one-based option and why. Tell the user it is in Session Tasks → Questions. Wait for explicit validation.",
+		`Before asking any question that expects a user answer, save it in this chat. Supply a UUIDv4 and reuse it on retry. Options can be empty for free text; otherwise give the recommended one-based option and why. Tell the user it is in Session Tasks → Questions. Wait for explicit validation. ${questionAuthoring}`,
 		question.extend({ input: questionInput }),
 		false,
 		({ scope, questionId, input }, context) =>

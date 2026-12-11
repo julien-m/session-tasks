@@ -95,8 +95,9 @@ export interface QuestionPage {
 	more: boolean;
 }
 export const questionWake = "Session Tasks: Questions";
-export const questionWorkflow =
-	"Before asking any question that expects the user to answer, call session_tasks_question_add once per distinct question, including free-text questions and questions you also show in chat or in a choice dialog. Reuse an existing entry when restating a question. Tell the user it is in Session Tasks → Questions.";
+export const questionAuthoring =
+	"Make the saved question understandable without the chat or technical plan. State the exact decision in product language in title and why it matters now in context. Keep choice labels short. In each option description, explain what would concretely change, who would be affected, what moves or waits, and the main trade-off when relevant. In recommendation, name the preferred choice and give the specific reason. For a simple request, ask for the missing information and say what it unlocks. Add a short example only if useful, with an actor, an action and an observable result. Identify observed or reproduced facts separately from illustrative scenarios and say what remains uncertain. Save these explanations in the question fields, using short paragraphs or readable plain-text lines in option descriptions.";
+export const questionWorkflow = `Before asking any question that expects the user to answer, call session_tasks_question_add once per distinct question, including free-text questions and questions you also show in chat or in a choice dialog. Reuse an existing entry when restating a question. Tell the user it is in Session Tasks → Questions. ${questionAuthoring}`;
 export const questionReview =
 	"Read session_tasks_question_pending for this board. For each follow_up, respond in its question with session_tasks_question_reply and the exact eventId as replyTo. For validate, use only the current decision returned by session_tasks_question_pending. Take the answer into account within the user's authorization, then acknowledge it with session_tasks_question_ack. For cancel, acknowledge the question is no longer awaiting a decision and do not act on it. For reopen, acknowledge it and wait for a new validation. A discussion message alone never validates an answer. Do not register this notification as a task.";
 
