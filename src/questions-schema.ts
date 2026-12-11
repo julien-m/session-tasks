@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS ${name} (
   position INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE CHECK(length(id)=36),
   question_id TEXT NOT NULL REFERENCES question(id) ON DELETE CASCADE,
+  question_revision INTEGER NOT NULL DEFAULT 0 CHECK(question_revision BETWEEN 0 AND 9007199254740991),
   kind TEXT NOT NULL CONSTRAINT question_event_kind_v2 CHECK(kind IN ('follow_up','reply','validate','reopen','cancel')),
   body TEXT CHECK(length(body) BETWEEN 1 AND 4000),
   option INTEGER,
@@ -35,6 +36,12 @@ CREATE TABLE IF NOT EXISTS question_chat_prompt (
   scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
   turn_id TEXT NOT NULL CHECK(length(CAST(turn_id AS BLOB)) BETWEEN 1 AND 256),
   digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*')
+) STRICT;
+CREATE TABLE IF NOT EXISTS question_chat_batch (
+  scope TEXT NOT NULL REFERENCES board(scope) ON DELETE CASCADE,
+  turn_id TEXT NOT NULL CHECK(length(CAST(turn_id AS BLOB)) BETWEEN 1 AND 256),
+  digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*'),
+  PRIMARY KEY(scope,turn_id,digest)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS question (
   position INTEGER PRIMARY KEY,
@@ -74,6 +81,25 @@ LEFT JOIN question_event e ON e.position=(
   WHERE question_id=q.id AND kind IN ('validate','reopen','cancel')
   ORDER BY position DESC LIMIT 1
 );
+-- Every management change is a compare-and-swap revision. Only content edits need a snapshot.
+CREATE TABLE IF NOT EXISTS question_change (
+  question_id TEXT NOT NULL REFERENCES question(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
+  kind TEXT NOT NULL CHECK(kind IN ('edit','archive','restore')),
+  archived INTEGER NOT NULL CHECK(archived IN (0,1)),
+  previous TEXT,
+  created_at INTEGER NOT NULL CHECK(created_at>=0),
+  CHECK((kind='edit' AND archived=0 AND previous IS NOT NULL AND json_valid(previous))
+    OR (kind='archive' AND archived=1 AND previous IS NULL)
+    OR (kind='restore' AND archived=0 AND previous IS NULL)),
+  PRIMARY KEY(question_id,revision)
+) STRICT;
+CREATE VIEW IF NOT EXISTS managed_question AS
+SELECT q.*, coalesce(c.revision,0) AS revision, coalesce(c.archived,0) AS archived
+FROM question_status q
+LEFT JOIN question_change c ON c.question_id=q.id AND c.revision=(
+  SELECT max(revision) FROM question_change WHERE question_id=q.id
+);
 CREATE VIEW IF NOT EXISTS question_summary AS
 SELECT * FROM question_status WHERE status <> 'cancelled';
 `;
@@ -107,4 +133,33 @@ export function migrateQuestionCancellations(database: DatabaseSync): void {
 		database.exec("ROLLBACK");
 		throw error;
 	}
+}
+
+/** Old processes may still submit without a revision after an upgrade. Reject stale or archived writes in SQLite. */
+export function guardQuestionEventRevisions(database: DatabaseSync): void {
+	const needsRevision = () =>
+		!database
+			.prepare("PRAGMA table_info(question_event)")
+			.all()
+			.some(({ name }) => name === "question_revision");
+	if (needsRevision()) {
+		database.exec("BEGIN IMMEDIATE");
+		try {
+			if (needsRevision())
+				database.exec(`ALTER TABLE question_event ADD COLUMN question_revision
+				INTEGER NOT NULL DEFAULT 0 CHECK(question_revision BETWEEN 0 AND 9007199254740991)`);
+			database.exec("COMMIT");
+		} catch (error) {
+			database.exec("ROLLBACK");
+			throw error;
+		}
+	}
+	database.exec(`CREATE TRIGGER IF NOT EXISTS question_event_require_revision
+		BEFORE INSERT ON question_event WHEN EXISTS (
+			SELECT 1 FROM managed_question q WHERE q.id=NEW.question_id
+			AND (q.archived=1 OR q.revision<>NEW.question_revision)
+		)
+		BEGIN
+			SELECT RAISE(ABORT,'stale question revision');
+		END;`);
 }

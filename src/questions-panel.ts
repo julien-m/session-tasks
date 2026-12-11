@@ -184,6 +184,10 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			if (selected) {
 				const latest = await host.call<QuestionDetail>("question", { questionId: selected });
 				if (generation !== origin) return;
+				if (latest.archived) {
+					navigate();
+					return;
+				}
 				// Keep older pages already opened in this detail view when polling brings new messages.
 				if (detail && (detail.events.length > 30 || (!detail.more && latest.more))) {
 					const first = latest.events[0]?.position ?? Infinity;
@@ -192,7 +196,8 @@ export function createQuestionsPanel(host: QuestionsHost) {
 				}
 				const next = JSON.stringify(latest);
 				if (next !== signature) {
-					if (detail && detail.lifecycle !== latest.lifecycle) answer = "";
+					if (detail && (detail.lifecycle !== latest.lifecycle || detail.revision !== latest.revision))
+						answer = "";
 					detail = latest;
 					signature = next;
 					renderDetail();
@@ -364,7 +369,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		const origin = ++generation;
 		// A prior wake must not replace feedback from this save.
 		wakeSequence++;
-		const key = JSON.stringify([question.id, question.lifecycle, input]);
+		const key = JSON.stringify([question.id, question.lifecycle, question.revision, input]);
 		if (unconfirmedWrite?.key !== key) unconfirmedWrite = { key, eventId: crypto.randomUUID() };
 		const { eventId } = unconfirmedWrite;
 		requesting = false;
@@ -378,6 +383,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			const saved = await host.call<QuestionDetail>("question_write", {
 				questionId: question.id,
 				lifecycle: question.lifecycle,
+				revision: question.revision,
 				eventId,
 				input,
 			});

@@ -44,6 +44,10 @@ The **Questions** tab keeps the questions Codex saves for the current chat. The 
 
 Codex saves each question that expects your answer before asking it. You can answer in the chat or in the panel. When Codex can match a clear answer in your chat message to one saved question, it records the answer on that question. A request for clarification stays in the discussion. If Codex cannot tell which question you mean, it asks you to identify it. The prompt hook keeps a fingerprint for the current turn to verify the source of a chat reply. Only the relevant excerpt is saved in the question history.
 
+Say “Choose A for every pending question” to explicitly validate the entire pending set with its first displayed choices. The two hosts check each question and save the answers together. A missing choice, changed question, or new pending question stops the batch before anything is validated. An explicit selection of questions can be handled as its own batch. The chat can edit a pending question, archive or restore a saved question, and read its history. A closed question must be reopened before editing. Previously chosen labels stay fixed.
+
+From the chat, you can ask to replace or remove a specific passage in **Notes**, clear the whole note, or restore a saved revision. Ask to edit, cancel or restore a task by its identity. Cancelling a task or archiving a question removes it from active views and retains its history.
+
 The **Notes** tab keeps one editable Markdown note per chat. Click the note or the pencil to edit it. User edits are saved immediately and polished with Codex in the background. If polishing fails, the saved text stays available. Codex can also append useful context directly, and its wording is stored as written. Notes do not wake the chat or post a message. The trash icon opens a deletion confirmation. The task icon opens the ordinary task editor with the note, or with the selection in edit mode. The task is created when you save that form.
 
 ## Install from the source checkout

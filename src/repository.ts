@@ -41,7 +41,11 @@ import {
 } from "./contract.ts";
 import { keepsMarkdownLinks } from "./markdown-view.ts";
 import { pendingQuestionEvents, QuestionRepository } from "./question-repository.ts";
-import { migrateQuestionCancellations, QUESTION_SCHEMA } from "./questions-schema.ts";
+import {
+	guardQuestionEventRevisions,
+	migrateQuestionCancellations,
+	QUESTION_SCHEMA,
+} from "./questions-schema.ts";
 import { BOARD_PANEL_VIEW_SCHEMA, MAX_STOP_PASSES, SCHEMA } from "./schema.ts";
 
 const storedManualCheck = z.object({ userCheck: manualCheck }).strict();
@@ -87,7 +91,7 @@ export interface CommentsPage {
 	currentBlocker?: TaskComment;
 }
 
-interface TaskRow extends RevisionRow {
+export interface TaskRow extends RevisionRow {
 	id: string;
 	ordinal: number;
 	serial: number;
@@ -200,6 +204,7 @@ export function openDatabase(path: string): DatabaseSync {
 	database.exec(SCHEMA);
 	migrateQuestionCancellations(database);
 	database.exec(QUESTION_SCHEMA);
+	guardQuestionEventRevisions(database);
 	const schemaVersion = () => Number(database.prepare("PRAGMA user_version").get()?.user_version);
 	if (schemaVersion() < 1) {
 		database.exec("BEGIN IMMEDIATE");
@@ -358,6 +363,30 @@ export class TaskRepository {
 		this.assertScope(scope);
 		const stored = this.database.prepare("SELECT revision,body FROM board_note WHERE scope=?").get(scope);
 		return (stored as BoardNote | undefined) ?? { revision: 0, body: "" };
+	}
+
+	readNoteRevision(scope: string, revision: number): BoardNote {
+		this.assertScope(scope);
+		const note = this.database
+			.prepare("SELECT revision,body FROM board_note_history WHERE scope=? AND revision=?")
+			.get(scope, revision) as BoardNote | undefined;
+		if (!note) throw new TaskError("not_found");
+		return note;
+	}
+
+	listNoteRevisions(scope: string, before: number) {
+		this.assertScope(scope);
+		const pageSize = 30;
+		const rows = this.database
+			.prepare(`SELECT revision,length(body)>0 AS hasContent
+			FROM board_note_history WHERE scope=? AND revision<? ORDER BY revision DESC LIMIT ?`)
+			.all(scope, before, pageSize + 1) as { revision: number; hasContent: number }[];
+		return {
+			items: rows
+				.slice(0, pageSize)
+				.map(({ revision, hasContent }) => ({ revision, hasContent: !!hasContent })),
+			more: rows.length > pageSize,
+		};
 	}
 
 	saveNote(scope: string, note: BoardNote): { note: BoardNote; changed: boolean } {
@@ -1203,6 +1232,26 @@ export class TaskRepository {
 			.get(taskId, revision) as unknown as Reformulation | undefined;
 	}
 
+	/** Preserves the operational result of a task when it is removed. */
+	saveTaskRemoval(row: TaskRow): void {
+		this.database
+			.prepare(`INSERT INTO task_removal(task_id,serial,state,assignee,receipt)
+				VALUES (?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET
+				serial=excluded.serial,state=excluded.state,assignee=excluded.assignee,receipt=excluded.receipt`)
+			.run(row.id, row.serial + 1, row.state, row.assignee, row.receipt);
+		if (row.state === "done" && row.completedAt === null)
+			this.database
+				.prepare("INSERT INTO task_completion VALUES (?,?,1) ON CONFLICT(task_id) DO NOTHING")
+				.run(row.id, row.updated_at);
+	}
+
+	taskRemoval(taskId: string, serial: number): TaskStatus | undefined {
+		const row = this.database
+			.prepare("SELECT state,assignee,receipt FROM task_removal WHERE task_id=? AND serial=?")
+			.get(taskId, serial) as unknown as Omit<TaskStatus, "claim"> | undefined;
+		return row && { ...row, claim: null };
+	}
+
 	/** Advances the current snapshot and operational state of a task. */
 	update(
 		scope: string,
@@ -1211,6 +1260,7 @@ export class TaskRepository {
 		status: TaskStatus,
 		now: number,
 		revision = current.revision,
+		restoring = false,
 	): void {
 		const result = this.database
 			.prepare(`UPDATE task SET revision=?, serial=serial+1, state=?, claim_id=?, assignee=?, receipt=?, updated_at=?
@@ -1227,7 +1277,7 @@ export class TaskRepository {
 				current.serial,
 			);
 		if (result.changes !== 1) throw new TaskError("conflict");
-		if (status.state === "done" && current.state !== "done")
+		if (status.state === "done" && current.state !== "done" && !restoring)
 			this.database
 				.prepare(`INSERT INTO task_completion(task_id,completed_at) VALUES (?,?)
 				ON CONFLICT(task_id) DO UPDATE SET completed_at=excluded.completed_at,estimated=0`)

@@ -23,6 +23,17 @@ CREATE TABLE IF NOT EXISTS board_note (
   revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
   body TEXT NOT NULL CHECK(length(CAST(body AS BLOB)) <= ${MAX_BOARD_NOTE_BYTES})
 ) STRICT;
+CREATE TABLE IF NOT EXISTS board_note_history (
+  scope TEXT NOT NULL REFERENCES board(scope) ON DELETE CASCADE,
+  revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
+  body TEXT NOT NULL CHECK(length(CAST(body AS BLOB)) <= ${MAX_BOARD_NOTE_BYTES}),
+  PRIMARY KEY(scope,revision)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS board_note_keep_previous
+BEFORE UPDATE OF body ON board_note WHEN NEW.revision > OLD.revision
+BEGIN
+  INSERT INTO board_note_history(scope,revision,body) VALUES(OLD.scope,OLD.revision,OLD.body);
+END;
 CREATE TABLE IF NOT EXISTS quick_action (
   id TEXT PRIMARY KEY CHECK(length(id)=36),
   revision INTEGER NOT NULL CHECK(revision>=1),
@@ -173,6 +184,13 @@ CREATE TABLE IF NOT EXISTS task_order (
   FOREIGN KEY(scope,task_ordinal) REFERENCES task(scope,ordinal),
   FOREIGN KEY(scope,position) REFERENCES task(scope,ordinal),
   CHECK(task_ordinal != position)
+) STRICT;
+CREATE TABLE IF NOT EXISTS task_removal (
+  task_id TEXT NOT NULL PRIMARY KEY REFERENCES task(id),
+  serial INTEGER NOT NULL CHECK(serial BETWEEN 2 AND 9007199254740991),
+  state TEXT NOT NULL CHECK(state IN ('blocked','done')),
+  assignee TEXT NOT NULL CHECK(length(CAST(assignee AS BLOB)) BETWEEN 1 AND 240),
+  receipt TEXT NOT NULL CHECK(length(CAST(receipt AS BLOB)) BETWEEN 1 AND 8192)
 ) STRICT;
 CREATE TABLE IF NOT EXISTS task_completion (
   task_id TEXT NOT NULL PRIMARY KEY REFERENCES task(id),

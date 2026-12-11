@@ -9,6 +9,7 @@ import {
 	type BoardFilter,
 	type BoardInstructions,
 	type BoardNote,
+	type BoardNoteChange,
 	boardNote,
 	commentBody,
 	commentContent,
@@ -40,7 +41,14 @@ import {
 	type Verification,
 	verification,
 } from "./contract.ts";
-import type { BoardList, CommentsPage, StoredFile, TaskRepository, TaskStatus } from "./repository.ts";
+import type {
+	BoardList,
+	CommentsPage,
+	StoredFile,
+	TaskRepository,
+	TaskRow,
+	TaskStatus,
+} from "./repository.ts";
 
 const inactive = (state: "queued" | "cancelled"): TaskStatus => ({
 	state,
@@ -139,6 +147,28 @@ export class TaskService {
 			revision: expectedRevision,
 			body: appendContextText(current.body, body),
 		});
+	}
+
+	listNoteRevisions(scope: string, before: number) {
+		return this.store.listNoteRevisions(scope, before);
+	}
+
+	readNoteRevision(scope: string, revision: number): BoardNote {
+		return this.store.readNoteRevision(scope, revision);
+	}
+
+	changeNote(scope: string, expectedRevision: number, change: BoardNoteChange): BoardNote {
+		const current = this.readNote(scope);
+		if (current.revision !== expectedRevision) throw new TaskError("conflict");
+		let body = "";
+		if (change.kind === "restore") body = this.readNoteRevision(scope, change.fromRevision).body;
+		if (change.kind === "replace") {
+			const index = current.body.indexOf(change.exact);
+			if (index < 0 || current.body.indexOf(change.exact, index + 1) !== -1) throw new TaskError("conflict");
+			body =
+				current.body.slice(0, index) + change.replacement + current.body.slice(index + change.exact.length);
+		}
+		return this.saveNote(scope, { revision: expectedRevision, body });
 	}
 
 	applyNoteFormat(scope: string, note: BoardNote, formatted: string): void {
@@ -593,15 +623,36 @@ export class TaskService {
 	/** Soft-cancels the task and invalidates its claim while preserving history. */
 	cancel(command: VersionedTask): Task {
 		return this.mutate(command, (row) => {
-			if (row.state !== "cancelled")
-				this.store.update(command.scope, row.id, row, inactive("cancelled"), this.now());
+			if (row.state === "cancelled") return;
+			if (row.state === "done" || row.state === "blocked") this.store.saveTaskRemoval(row);
+			this.store.update(command.scope, row.id, row, inactive("cancelled"), this.now());
 		});
+	}
+
+	restore(command: VersionedTask): Task {
+		return this.mutate(command, (row) => {
+			if (row.state !== "cancelled") throw new TaskError("invalid_state");
+			this.restoreCancelled(command.scope, row);
+		});
+	}
+
+	private restoreCancelled(scope: string, row: TaskRow): void {
+		const status = this.store.taskRemoval(row.id, row.serial) ?? inactive("queued");
+		if (status.state === "done") {
+			const observation = this.store.userValidation(row.id, row.serial - 1);
+			if (observation) this.store.saveUserValidation(row.id, row.serial + 1, observation);
+		}
+		this.store.update(scope, row.id, row, status, this.now(), row.revision, true);
 	}
 
 	/** Requeues a task requested by the user, invalidating a potentially abandoned claim. */
 	requeue(command: VersionedTask): Task {
 		return this.mutate(command, (row) => {
 			if (row.state === "queued" || row.state === "blocked") throw new TaskError("invalid_state");
+			if (row.state === "cancelled") {
+				this.restoreCancelled(command.scope, row);
+				return;
+			}
 			this.store.update(command.scope, row.id, row, inactive("queued"), this.now());
 		});
 	}

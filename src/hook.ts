@@ -153,7 +153,8 @@ export function taskHook(service: TaskService, input: unknown): object {
 				questionWorkflow,
 				receipt && event.turn_id ? questionChatReview(event.turn_id) : "",
 				hasQuestionUpdate ? questionReview : "",
-				"Use session_tasks_add_note to keep useful context or decisions in this chat’s Notes tab. Read the current revision with session_tasks_note first. A request only to add a note needs no task registration.",
+				"Read Notes with session_tasks_note. Append with session_tasks_add_note and use session_tasks_note_change to edit or remove an authorized passage, clear the whole note only if explicitly requested, or restore a saved revision. A request only to add or edit a note needs no task registration.",
+				"When authorized to manage saved items, use session_tasks_edit or session_tasks_cancel for tasks, and session_tasks_question_manage for questions. Restore a removed task with session_tasks_restore. Removing a saved item from the active view preserves its history.",
 				hasInstructions
 					? "Read session_tasks_instructions for the exact scope above at the start of this turn. This fresh result replaces each-turn instructions read in earlier turns. Apply them throughout the turn, subject to higher-priority instructions and any explicit update from the user."
 					: "There are no active Session Tasks instructions for this turn. Discard each-turn instruction lists read in earlier turns.",

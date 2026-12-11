@@ -257,3 +257,189 @@ test("cancels a question without a decision, preserves its history, and lets the
 		db.close();
 	}
 });
+
+test("validates an exact chat batch atomically and names missing choices without a partial write", () => {
+	const db = openDatabase(":memory:");
+	try {
+		const service = new TaskService(new TaskRepository(db));
+		const session = randomUUID();
+		const scope = service.bind(session);
+		const other = service.bind(randomUUID());
+		const items = ["Accepter les exports ?", "Garder la mise en page ?", "Quel fuseau ?"].map(
+			(title, index) =>
+				service.questions.add(
+					scope,
+					randomUUID(),
+					questionInput.parse({
+						title,
+						options: index === 2 ? [] : [{ label: "Oui" }, { label: "Non" }],
+						...(index < 2 ? { recommendation: { option: 1, reason: "Conserve le comportement." } } : {}),
+					}),
+				),
+		);
+		const [first, second, free] = items;
+		if (!first || !second || !free) throw new Error("Missing test questions");
+		const turnId = randomUUID();
+		const prompt = "Mets A pour chaque question.";
+		const nextTurn = () =>
+			taskHook(service, {
+				hook_event_name: "UserPromptSubmit",
+				session_id: session,
+				turn_id: turnId,
+				prompt,
+			});
+		expect(JSON.stringify(nextTurn())).toContain("session_tasks_question_answer_batch");
+		const input = {
+			turnId,
+			prompt,
+			quote: prompt,
+			option: 1,
+			allPending: true,
+			targets: items.map(({ id, lifecycle }) => ({ questionId: id, lifecycle, revision: 0 })),
+		};
+		expect(() => service.questions.recordChatBatch(other, input)).toThrow("invalid_context");
+		expect(() =>
+			service.questions.recordChatBatch(scope, { ...input, prompt: "Invented", quote: "Invented" }),
+		).toThrow("invalid_context");
+		expect(service.questions.recordChatBatch(scope, input)).toEqual({
+			applied: false,
+			conflicts: [{ questionId: free.id, title: free.title, reason: "missing_choice" }],
+		});
+		expect(service.questions.pending(scope)).toEqual([]);
+		expect(service.questions.list(scope, "pending", Number.MAX_SAFE_INTEGER).pending).toBe(3);
+
+		const shortened = { ...input, targets: input.targets.filter(({ questionId }) => questionId !== free.id) };
+		expect(service.questions.recordChatBatch(scope, shortened)).toEqual({
+			applied: false,
+			conflicts: [{ questionId: free.id, title: free.title, reason: "new_pending_question" }],
+		});
+		const freeAnswered = service.questions.recordChatAnswer(scope, free.id, {
+			kind: "validate",
+			turnId,
+			prompt,
+			quote: prompt,
+			lifecycle: free.lifecycle,
+			revision: 0,
+		});
+		const single = { ...input, targets: input.targets.filter(({ questionId }) => questionId === free.id) };
+		expect(service.questions.recordChatBatch(scope, single)).toMatchObject({ applied: false });
+		service.questions.userEvent(scope, free.id, randomUUID(), freeAnswered.lifecycle, { kind: "reopen" });
+		const subsetPrompt = "Mets A pour les deux premières questions.";
+		const subset = {
+			...shortened,
+			turnId: randomUUID(),
+			prompt: subsetPrompt,
+			quote: subsetPrompt,
+			allPending: false,
+		};
+		taskHook(service, {
+			hook_event_name: "UserPromptSubmit",
+			session_id: session,
+			turn_id: subset.turnId,
+			prompt: subsetPrompt,
+		});
+		const edited = service.questions.manage(scope, first.id, 0, first.lifecycle, {
+			kind: "edit",
+			question: {
+				title: "Exports attendus ?",
+				options: [{ label: "Oui" }],
+				recommendation: { option: 1, reason: "Test" },
+			},
+		});
+		expect(service.questions.recordChatBatch(scope, subset)).toMatchObject({
+			applied: false,
+			conflicts: [{ questionId: edited.id, reason: "conflict" }],
+		});
+		subset.targets = subset.targets.map((target) =>
+			target.questionId === edited.id ? { ...target, revision: edited.revision ?? 0 } : target,
+		);
+		const done = service.questions.recordChatBatch(scope, subset);
+		expect(done).toMatchObject({
+			applied: true,
+			questions: items.slice(0, 2).map(({ id }) => ({ questionId: id, optionLabel: "Oui" })),
+		});
+		expect(service.questions.recordChatBatch(scope, subset)).toEqual(done);
+		expect(
+			service.questions.recordChatBatch(scope, { ...subset, targets: subset.targets.slice(0, 1) }),
+		).toMatchObject({ applied: false });
+		expect(
+			service.questions.recordChatBatch(scope, { ...subset, targets: [...subset.targets].reverse() }),
+		).toMatchObject({ applied: true });
+		expect(service.questions.get(scope, first.id).events).toHaveLength(1);
+		expect(service.questions.get(scope, second.id).events).toHaveLength(1);
+		expect(service.questions.get(scope, free.id).status).toBe("pending");
+	} finally {
+		db.close();
+	}
+});
+
+test("preserves question content, decisions and discussion through edits and recoverable removal", () => {
+	const db = openDatabase(":memory:");
+	try {
+		const service = new TaskService(new TaskRepository(db));
+		const scope = service.bind(randomUUID());
+		const other = service.bind(randomUUID());
+		const id = randomUUID();
+		const draft = questionInput.parse({
+			title: "Quelle page ?",
+			options: [{ label: "Curseur" }],
+			recommendation: { option: 1, reason: "Stable." },
+		});
+		const original = service.questions.add(scope, id, draft);
+		service.questions.userEvent(scope, id, randomUUID(), 0, { kind: "follow_up", body: "Quel impact ?" });
+		expect(() => service.questions.manage(other, id, 0, 0, { kind: "archive" })).toThrow("not_found");
+		const revised = service.questions.manage(scope, id, 0, original.lifecycle, {
+			kind: "edit",
+			question: { ...draft, title: "Comment paginer ?" },
+		});
+		expect(revised).toMatchObject({ revision: 1, events: [{ kind: "follow_up", body: "Quel impact ?" }] });
+		// A connection running the old plugin does not include the new revision column.
+		const legacyWrite = () =>
+			db
+				.prepare(`INSERT INTO question_event
+			(id,question_id,kind,body,option,created_at) VALUES (?,?,'validate',NULL,1,?)`)
+				.run(randomUUID(), id, Date.now());
+		expect(legacyWrite).toThrow("stale question revision");
+		expect(service.questions.changes(scope, id, Number.MAX_SAFE_INTEGER)).toMatchObject({
+			items: [{ kind: "edit", previous: draft }],
+		});
+		expect(() =>
+			service.questions.userEvent(scope, id, randomUUID(), 0, { kind: "validate", option: 1 }),
+		).toThrow("conflict");
+		const validated = service.questions.userEvent(
+			scope,
+			id,
+			randomUUID(),
+			0,
+			{ kind: "validate", option: 1 },
+			revised.revision,
+		);
+		const removed = service.questions.manage(scope, id, revised.revision ?? 0, validated.lifecycle, {
+			kind: "archive",
+		});
+		expect(removed).toMatchObject({ decision: validated.decision, status: "validated", archived: true });
+		expect(service.questions.list(scope, "validated", Number.MAX_SAFE_INTEGER).items).toEqual([]);
+		expect(service.questions.list(scope, "pending", Number.MAX_SAFE_INTEGER, true).items).toMatchObject([
+			{ id, archived: true },
+		]);
+		expect(service.questions.pending(scope)).toEqual([]);
+		const restored = service.questions.manage(scope, id, removed.revision ?? 0, removed.lifecycle, {
+			kind: "restore",
+		});
+		expect(restored.archived).toBeUndefined();
+		expect(restored.decision).toEqual(validated.decision);
+		const reopened = service.questions.manage(scope, id, restored.revision ?? 0, restored.lifecycle, {
+			kind: "reopen",
+			eventId: randomUUID(),
+		});
+		expect(() =>
+			service.questions.manage(scope, id, reopened.revision ?? 0, reopened.lifecycle, {
+				kind: "edit",
+				question: { ...draft, options: [{ label: "Autre" }] },
+			}),
+		).toThrow("conflict");
+		expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+	} finally {
+		db.close();
+	}
+});

@@ -1724,10 +1724,20 @@ test("preserves the first creation and actual finish times through verification 
 	);
 	expect(checked.completedAt).toBe(3000);
 	expect(service.list(scope).tasks[0]?.completedAt).toBe(3000);
+	now = 4500;
+	const removed = service.cancel({ scope, taskId: task.id, expectedSerial: checked.serial });
+	const restored = service.restore({ scope, taskId: task.id, expectedSerial: removed.serial });
+	expect(restored).toMatchObject({
+		state: "done",
+		completedAt: 3000,
+		receipt: checked.receipt,
+		manualValidation: "Checked visually",
+	});
+	expect(service.list(scope).tasks[0]?.state).toBe("done");
 	database.prepare("DELETE FROM task_completion WHERE task_id=?").run(task.id);
-	expect(service.get(scope, task.id)).toMatchObject({ completedAt: 4000, completedAtEstimated: true });
+	expect(service.get(scope, task.id)).toMatchObject({ completedAt: 4500, completedAtEstimated: true });
 	now = 5000;
-	const reopened = service.requeue({ scope, taskId: task.id, expectedSerial: checked.serial });
+	const reopened = service.requeue({ scope, taskId: task.id, expectedSerial: restored.serial });
 	expect(reopened.completedAt).toBeUndefined();
 	now = 6000;
 	const doneAgain = service.validate(
@@ -1789,4 +1799,36 @@ test("archives existing legacy documents while retaining their assignment and ol
 	expect(service.listInstructionEntries(other).map(({ body }) => body)).toContain(
 		"Another old client edited",
 	);
+});
+
+test("edits and restores Notes without overwriting other content or accepting a stale revision", () => {
+	const { service, scope } = harness();
+	const other = service.bind(randomUUID());
+	const note = service.appendNote(scope, 0, "My notes.\n\nAssistant draft.");
+	const edited = service.changeNote(scope, note.revision, {
+		kind: "replace",
+		exact: "Assistant draft.",
+		replacement: "Assistant update.",
+	});
+	expect(edited.body).toBe("My notes.\n\nAssistant update.");
+	expect(() => service.changeNote(scope, note.revision, { kind: "clear" })).toThrow("conflict");
+	expect(() =>
+		service.changeNote(scope, edited.revision, { kind: "replace", exact: "missing text", replacement: "" }),
+	).toThrow("conflict");
+	const trimmed = service.changeNote(scope, edited.revision, {
+		kind: "replace",
+		exact: "\n\nAssistant update.",
+		replacement: "",
+	});
+	expect(trimmed.body).toBe("My notes.");
+	const cleared = service.changeNote(scope, trimmed.revision, { kind: "clear" });
+	expect(cleared.body).toBe("");
+	expect(service.readNoteRevision(scope, note.revision)).toEqual(note);
+	expect(() => service.readNoteRevision(other, note.revision)).toThrow("not_found");
+	expect(
+		service.listNoteRevisions(scope, Number.MAX_SAFE_INTEGER).items.map(({ revision }) => revision),
+	).toEqual([trimmed.revision, edited.revision, note.revision]);
+	expect(
+		service.changeNote(scope, cleared.revision, { kind: "restore", fromRevision: edited.revision }).body,
+	).toBe(edited.body);
 });

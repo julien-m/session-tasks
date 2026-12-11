@@ -54,6 +54,16 @@ export const boardNote = z
 	})
 	.strict();
 export type BoardNote = z.infer<typeof boardNote>;
+export const boardNoteChange = z.discriminatedUnion("kind", [
+	z.object({
+		kind: z.literal("replace"),
+		exact: boardNote.shape.body.refine((value) => value.length > 0),
+		replacement: boardNote.shape.body,
+	}),
+	z.object({ kind: z.literal("clear") }),
+	z.object({ kind: z.literal("restore"), fromRevision: boardNote.shape.revision.positive() }),
+]);
+export type BoardNoteChange = z.output<typeof boardNoteChange>;
 export const boardNotePanel = boardNote.extend({ formatting: z.boolean().optional() });
 export const boardNoteSummary = boardNote.pick({ revision: true }).extend({ hasContent: z.boolean() });
 export const MAX_BOARD_INSTRUCTIONS_BYTES = 4096;

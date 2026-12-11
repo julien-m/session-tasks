@@ -1,4 +1,4 @@
-/** Scoped SQLite operations for immutable questions, discussions, and decisions. */
+/** Scoped SQLite operations for questions, discussions, and decisions. */
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { z } from "zod";
@@ -11,19 +11,37 @@ import {
 	type QuestionPage,
 	type QuestionStatus,
 	type QuestionSummary,
+	type questionBatchAnswer,
 	type questionChatAnswer,
 	type questionInput,
+	type questionManagement,
 	type questionMutation,
 } from "./questions-contract.ts";
 
 const PAGE_SIZE = 30;
-const columns = "id, position, title, created_at AS createdAt, lifecycle, validated, status";
+const columns =
+	"id, position, title, created_at AS createdAt, lifecycle, validated, status, revision, archived";
 const eventColumns = "id, position, kind, body, option, reply_to AS replyTo, created_at AS at";
 export const pendingQuestionEvents = `SELECT e.position, e.id, q.id AS questionId, e.kind
-FROM question q JOIN question_event e ON e.question_id=q.id
-WHERE q.scope=? AND e.read_at IS NULL AND e.kind IN ('follow_up','validate','reopen','cancel')
-AND (e.kind='follow_up' OR e.position=(SELECT lifecycle FROM question_status WHERE id=q.id))`;
-type SummaryRow = Omit<QuestionSummary, "validated"> & { validated: 0 | 1 };
+FROM managed_question q JOIN question_event e ON e.question_id=q.id
+WHERE q.scope=? AND q.archived=0 AND e.read_at IS NULL AND e.kind IN ('follow_up','validate','reopen','cancel')
+AND (e.kind='follow_up' OR e.position=q.lifecycle)`;
+type SummaryRow = Omit<QuestionSummary, "validated" | "revision" | "archived"> & {
+	validated: 0 | 1;
+	revision: number;
+	archived: 0 | 1;
+};
+type Management = z.output<typeof questionManagement>;
+type Batch = z.output<typeof questionBatchAnswer>;
+
+function summary({ validated, revision, archived, ...row }: SummaryRow): QuestionSummary {
+	return {
+		...row,
+		validated: !!validated,
+		...(revision ? { revision } : {}),
+		...(archived ? { archived: true } : {}),
+	};
+}
 type Input = z.output<typeof questionInput>;
 type Mutation = z.output<typeof questionMutation>;
 
@@ -61,20 +79,29 @@ export class QuestionRepository {
 			.run(scope, filter);
 	}
 
-	list(scope: string, status: QuestionStatus | boolean, before: number): QuestionPage {
+	list(scope: string, status: QuestionStatus | boolean, before: number, archived = false): QuestionPage {
 		this.assertScope(scope);
 		const selected = typeof status === "boolean" ? (status ? "validated" : "pending") : status;
 		const rows = this.database
-			.prepare(`SELECT ${columns} FROM question_status
-			WHERE scope=? AND status=? AND position<? ORDER BY position DESC LIMIT ?`)
-			.all(scope, selected, before, PAGE_SIZE + 1) as unknown as SummaryRow[];
+			.prepare(`SELECT ${columns} FROM managed_question
+			WHERE scope=? AND archived=? AND (?=1 OR status=?) AND position<? ORDER BY position DESC LIMIT ?`)
+			.all(
+				scope,
+				Number(archived),
+				Number(archived),
+				selected,
+				before,
+				PAGE_SIZE + 1,
+			) as unknown as SummaryRow[];
 		const pending = Number(
 			this.database
-				.prepare("SELECT count(*) AS total FROM question_status WHERE scope=? AND status='pending'")
+				.prepare(
+					"SELECT count(*) AS total FROM managed_question WHERE scope=? AND archived=0 AND status='pending'",
+				)
 				.get(scope)?.total,
 		);
 		return {
-			items: rows.slice(0, PAGE_SIZE).map((row) => ({ ...row, validated: !!row.validated })),
+			items: rows.slice(0, PAGE_SIZE).map(summary),
 			pending,
 			more: rows.length > PAGE_SIZE,
 		};
@@ -83,7 +110,7 @@ export class QuestionRepository {
 	get(scope: string, questionId: string, before = Number.MAX_SAFE_INTEGER): QuestionDetail {
 		const row = this.database
 			.prepare(`SELECT ${columns}, context, recommended_option AS recommendedOption, reason
-			FROM question_status WHERE id=? AND scope=?`)
+			FROM managed_question WHERE id=? AND scope=?`)
 			.get(questionId, scope) as
 			| (SummaryRow & Pick<QuestionDetail, "context" | "recommendedOption" | "reason">)
 			| undefined;
@@ -96,8 +123,10 @@ export class QuestionRepository {
 			WHERE question_id=? AND position<? ORDER BY position DESC LIMIT ?`)
 			.all(questionId, before, PAGE_SIZE + 1) as unknown as QuestionEvent[];
 		return {
-			...row,
-			validated: !!row.validated,
+			...summary(row),
+			context: row.context,
+			recommendedOption: row.recommendedOption,
+			reason: row.reason,
 			options,
 			events: events.slice(0, PAGE_SIZE).reverse(),
 			decision: row.validated ? this.eventAt(row.lifecycle) : null,
@@ -147,13 +176,104 @@ export class QuestionRepository {
 		});
 	}
 
+	changes(scope: string, questionId: string, before: number) {
+		this.get(scope, questionId);
+		const rows = this.database
+			.prepare(`SELECT revision,kind,created_at AS at,previous
+			FROM question_change WHERE question_id=? AND revision<? ORDER BY revision DESC LIMIT ?`)
+			.all(questionId, before, PAGE_SIZE + 1) as Array<{
+			revision: number;
+			kind: Management["kind"];
+			at: number;
+			previous: string | null;
+		}>;
+		return {
+			items: rows.slice(0, PAGE_SIZE).map(({ previous, ...row }) => ({
+				...row,
+				...(previous ? { previous: JSON.parse(previous) as Input } : {}),
+			})),
+			more: rows.length > PAGE_SIZE,
+		};
+	}
+
+	manage(
+		scope: string,
+		questionId: string,
+		revision: number,
+		lifecycle: number,
+		input: Management,
+	): QuestionDetail {
+		return this.write(() => {
+			const question = this.get(scope, questionId);
+			if (input.kind === "reopen" || input.kind === "cancel") {
+				return this.recordUserEvent(
+					scope,
+					questionId,
+					input.eventId,
+					lifecycle,
+					{ kind: input.kind },
+					revision,
+				);
+			}
+			if ((question.revision ?? 0) !== revision || question.lifecycle !== lifecycle)
+				throw new TaskError("conflict");
+			if (input.kind === "archive" && question.archived) return question;
+			if (input.kind === "restore" && !question.archived) return question;
+			let previous: string | null = null;
+			if (input.kind === "edit") {
+				if (question.archived || question.status !== "pending") throw new TaskError("invalid_state");
+				const prior: Input = {
+					title: question.title,
+					context: question.context ?? undefined,
+					options: question.options.map(({ label, description }) => ({
+						label,
+						description: description ?? undefined,
+					})),
+					recommendation:
+						question.recommendedOption && question.reason
+							? { option: question.recommendedOption, reason: question.reason }
+							: undefined,
+				};
+				previous = JSON.stringify(prior);
+				if (previous === JSON.stringify(input.question)) return question;
+				// An option recorded in a prior decision retains its label and position after reopening.
+				const used = this.database
+					.prepare("SELECT DISTINCT option FROM question_event WHERE question_id=? AND option IS NOT NULL")
+					.all(questionId) as { option: number }[];
+				const edited = input.question;
+				if (used.some(({ option }) => prior.options[option - 1]?.label !== edited.options[option - 1]?.label))
+					throw new TaskError("conflict");
+				this.database
+					.prepare(`UPDATE question SET title=?, context=?, recommended_option=?, reason=? WHERE id=?`)
+					.run(
+						edited.title,
+						edited.context ?? null,
+						edited.recommendation?.option ?? null,
+						edited.recommendation?.reason ?? null,
+						questionId,
+					);
+				const upsert = this.database.prepare(`INSERT INTO question_option VALUES (?,?,?,?)
+					ON CONFLICT(question_id,position) DO UPDATE SET label=excluded.label,description=excluded.description`);
+				for (const [index, option] of edited.options.entries())
+					upsert.run(questionId, index + 1, option.label, option.description ?? null);
+				this.database
+					.prepare("DELETE FROM question_option WHERE question_id=? AND position>?")
+					.run(questionId, edited.options.length);
+			}
+			this.database
+				.prepare("INSERT INTO question_change VALUES (?,?,?,?,?,?)")
+				.run(questionId, revision + 1, input.kind, Number(input.kind === "archive"), previous, this.now());
+			return this.get(scope, questionId);
+		});
+	}
+
 	/** Replaces the receipt on a new human turn. No chat text is persisted here. */
 	observeChatPrompt(scope: string, turnId?: string, prompt?: string): boolean {
 		if (turnId && prompt?.trim() && prompt.length <= CHAT_ANSWER_PROMPT_LIMIT) {
 			const stored = this.database
 				.prepare(`INSERT INTO question_chat_prompt (scope,turn_id,digest)
 				SELECT ?,?,? WHERE EXISTS (
-					SELECT 1 FROM question_status WHERE scope=? AND status='pending'
+					SELECT 1 FROM managed_question WHERE scope=? AND archived=0 AND status='pending'
 				)
 				ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,digest=excluded.digest`)
 				.run(scope, turnId, digest(prompt), scope);
@@ -170,18 +290,114 @@ export class QuestionRepository {
 		input: z.output<typeof questionChatAnswer>,
 	): QuestionDetail {
 		return this.write(() => {
-			const receipt = this.database
-				.prepare("SELECT digest FROM question_chat_prompt WHERE scope=? AND turn_id=?")
-				.get(scope, input.turnId);
-			if (receipt?.digest !== digest(input.prompt) || !input.prompt.includes(input.quote)) {
-				throw new TaskError("invalid_context");
-			}
+			this.verifyChatSource(scope, input);
 			const eventId = chatEventId(scope, input.turnId, questionId);
 			const mutation =
 				input.kind === "validate"
 					? ({ kind: input.kind, option: input.option, body: input.quote } as const)
 					: ({ kind: input.kind, body: input.quote } as const);
-			return this.recordUserEvent(scope, questionId, eventId, input.lifecycle, mutation);
+			return this.recordUserEvent(scope, questionId, eventId, input.lifecycle, mutation, input.revision);
+		});
+	}
+
+	private verifyChatSource(scope: string, input: Pick<Batch, "turnId" | "prompt" | "quote">): void {
+		const receipt = this.database
+			.prepare("SELECT digest FROM question_chat_prompt WHERE scope=? AND turn_id=?")
+			.get(scope, input.turnId);
+		if (receipt?.digest !== digest(input.prompt) || !input.prompt.includes(input.quote))
+			throw new TaskError("invalid_context");
+	}
+
+	/** Validates the exact current batch or reports the exceptions before making any change. */
+	recordChatBatch(scope: string, input: Batch) {
+		return this.write(() => {
+			this.verifyChatSource(scope, input);
+			const targets = new Set(input.targets.map(({ questionId }) => questionId));
+			if (targets.size !== input.targets.length) throw new TaskError("invalid_context");
+			const batchDigest = digest(
+				JSON.stringify([
+					input.quote,
+					input.option,
+					input.allPending,
+					input.targets
+						.toSorted((left, right) => left.questionId.localeCompare(right.questionId))
+						.map(({ questionId, lifecycle, revision }) => [questionId, lifecycle, revision]),
+				]),
+			);
+			const replayBatch = Boolean(
+				this.database
+					.prepare("SELECT 1 FROM question_chat_batch WHERE scope=? AND turn_id=? AND digest=?")
+					.get(scope, input.turnId, batchDigest),
+			);
+			const conflicts: Array<{ questionId: string; title?: string; reason: string }> = [];
+			const prepared = input.targets.flatMap((target) => {
+				let question: QuestionDetail;
+				try {
+					question = this.get(scope, target.questionId);
+				} catch (error) {
+					if (!(error instanceof TaskError) || error.code !== "not_found") throw error;
+					conflicts.push({ questionId: target.questionId, reason: "not_found" });
+					return [];
+				}
+				const eventId = chatEventId(scope, input.turnId, question.id);
+				const event = this.database
+					.prepare("SELECT kind,body,option,question_id FROM question_event WHERE id=?")
+					.get(eventId);
+				const replay =
+					replayBatch &&
+					event?.kind === "validate" &&
+					event.body === input.quote &&
+					event.option === input.option &&
+					event.question_id === question.id &&
+					question.decision?.id === eventId &&
+					!question.archived;
+				const reason = replay
+					? undefined
+					: replayBatch ||
+							event ||
+							question.lifecycle !== target.lifecycle ||
+							(question.revision ?? 0) !== target.revision
+						? "conflict"
+						: question.archived || question.status !== "pending"
+							? "invalid_state"
+							: !question.options.some(({ position }) => position === input.option)
+								? "missing_choice"
+								: undefined;
+				if (reason) conflicts.push({ questionId: question.id, title: question.title, reason });
+				return [{ question, eventId, replay }];
+			});
+			if (input.allPending && !replayBatch) {
+				const pending = this.database
+					.prepare("SELECT id,title FROM managed_question WHERE scope=? AND archived=0 AND status='pending'")
+					.iterate(scope) as Iterable<{ id: string; title: string }>;
+				for (const { id, title } of pending) {
+					if (!targets.has(id)) conflicts.push({ questionId: id, title, reason: "new_pending_question" });
+				}
+			}
+			if (conflicts.length) return { applied: false as const, conflicts };
+			const questions = prepared.map(({ question, eventId, replay }) => {
+				const saved = replay
+					? question
+					: this.recordUserEvent(
+							scope,
+							question.id,
+							eventId,
+							question.lifecycle,
+							{ kind: "validate", option: input.option, body: input.quote },
+							question.revision,
+						);
+				return {
+					questionId: saved.id,
+					title: saved.title,
+					eventId,
+					optionLabel: saved.options.find(({ position }) => position === input.option)?.label,
+				};
+			});
+			if (!replayBatch)
+				this.database
+					.prepare("INSERT INTO question_chat_batch VALUES (?,?,?)")
+					.run(scope, input.turnId, batchDigest);
+			return { applied: true as const, questions };
 		});
 	}
 
@@ -191,8 +407,9 @@ export class QuestionRepository {
 		eventId: string,
 		lifecycle: number,
 		input: Mutation,
+		revision?: number,
 	): QuestionDetail {
-		return this.write(() => this.recordUserEvent(scope, questionId, eventId, lifecycle, input));
+		return this.write(() => this.recordUserEvent(scope, questionId, eventId, lifecycle, input, revision));
 	}
 
 	private recordUserEvent(
@@ -201,16 +418,19 @@ export class QuestionRepository {
 		eventId: string,
 		lifecycle: number,
 		input: Mutation,
+		revision = 0,
 	): QuestionDetail {
 		const question = this.get(scope, questionId);
 		const body = "body" in input ? (input.body ?? null) : null;
 		const option = "option" in input ? (input.option ?? null) : null;
 		if (this.matches(questionId, eventId, input.kind, body, option, null)) return question;
-		if (question.lifecycle !== lifecycle) throw new TaskError("conflict");
+		if (question.lifecycle !== lifecycle || (question.revision ?? 0) !== revision)
+			throw new TaskError("conflict");
+		if (question.archived) throw new TaskError("invalid_state");
 		if ((question.status !== "pending") !== (input.kind === "reopen")) throw new TaskError("invalid_state");
 		if (option !== null && !question.options.some((item) => item.position === option))
 			throw new TaskError("invalid_context");
-		this.insertEvent(questionId, eventId, input.kind, body, option, null);
+		this.insertEvent(questionId, revision, eventId, input.kind, body, option, null);
 		if (input.kind === "cancel") {
 			this.database
 				.prepare(`UPDATE question_event SET read_at=max(created_at,?)
@@ -222,14 +442,15 @@ export class QuestionRepository {
 
 	reply(scope: string, questionId: string, eventId: string, replyTo: string, body: string): QuestionDetail {
 		return this.write(() => {
-			this.get(scope, questionId);
+			const question = this.get(scope, questionId);
+			if (question.archived) throw new TaskError("invalid_state");
 			if (this.matches(questionId, eventId, "reply", body, null, replyTo)) return this.get(scope, questionId);
 			const target = this.database
 				.prepare("SELECT read_at FROM question_event WHERE question_id=? AND id=? AND kind='follow_up'")
 				.get(questionId, replyTo);
 			if (!target) throw new TaskError("not_found");
 			if (target.read_at !== null) throw new TaskError("conflict");
-			this.insertEvent(questionId, eventId, "reply", body, null, replyTo);
+			this.insertEvent(questionId, question.revision ?? 0, eventId, "reply", body, null, replyTo);
 			this.markRead(questionId, replyTo);
 			return this.get(scope, questionId);
 		});
@@ -295,6 +516,7 @@ export class QuestionRepository {
 
 	private insertEvent(
 		questionId: string,
+		revision: number,
 		eventId: string,
 		kind: QuestionEvent["kind"],
 		body: string | null,
@@ -303,8 +525,8 @@ export class QuestionRepository {
 	): void {
 		this.database
 			.prepare(`INSERT INTO question_event
-			(id,question_id,kind,body,option,reply_to,created_at) VALUES (?,?,?,?,?,?,?)`)
-			.run(eventId, questionId, kind, body, option, replyTo, this.now());
+			(id,question_id,question_revision,kind,body,option,reply_to,created_at) VALUES (?,?,?,?,?,?,?,?)`)
+			.run(eventId, questionId, revision, kind, body, option, replyTo, this.now());
 	}
 
 	private markRead(questionId: string, eventId: string): void {
