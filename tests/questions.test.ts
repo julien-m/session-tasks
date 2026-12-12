@@ -151,6 +151,8 @@ test("records an explicit chat answer on the identified question with a current 
 			prompt,
 		});
 		expect(JSON.stringify(context)).toContain("Before asking any question that expects the user to answer");
+		expect(JSON.stringify(context)).toContain("write one short narrative paragraph");
+		expect(JSON.stringify(context)).toContain("show the title in bold, then the same paragraph");
 		expect(JSON.stringify(context)).toContain("session_tasks_question_record_chat");
 		expect(JSON.stringify(context)).toContain("before replying in chat or acting on the decision");
 		expect(JSON.stringify(context)).toContain("check that each targeted answer was saved");
