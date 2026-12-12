@@ -13,6 +13,7 @@ import {
 	type QuestionSummary,
 	type questionBatchAnswer,
 	type questionChatAnswer,
+	type questionFollowUpAnswer,
 	type questionInput,
 	type questionManagement,
 	type questionMutation,
@@ -49,8 +50,8 @@ function digest(text: string): string {
 	return createHash("sha256").update(text).digest("hex");
 }
 
-function chatEventId(scope: string, turnId: string, questionId: string): string {
-	const hash = digest(JSON.stringify([scope, turnId, questionId]));
+function sourceEventId(parts: readonly string[]): string {
+	const hash = digest(JSON.stringify(parts));
 	// UUID-compatible deterministic identity lets retries return the existing event.
 	return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
 }
@@ -291,7 +292,7 @@ export class QuestionRepository {
 	): QuestionDetail {
 		return this.write(() => {
 			this.verifyChatSource(scope, input);
-			const eventId = chatEventId(scope, input.turnId, questionId);
+			const eventId = sourceEventId([scope, input.turnId, questionId]);
 			const mutation =
 				input.kind === "validate"
 					? ({ kind: input.kind, option: input.option, body: input.quote } as const)
@@ -339,7 +340,7 @@ export class QuestionRepository {
 					conflicts.push({ questionId: target.questionId, reason: "not_found" });
 					return [];
 				}
-				const eventId = chatEventId(scope, input.turnId, question.id);
+				const eventId = sourceEventId([scope, input.turnId, question.id]);
 				const event = this.database
 					.prepare("SELECT kind,body,option,question_id FROM question_event WHERE id=?")
 					.get(eventId);
@@ -398,6 +399,45 @@ export class QuestionRepository {
 					.prepare("INSERT INTO question_chat_batch VALUES (?,?,?)")
 					.run(scope, input.turnId, batchDigest);
 			return { applied: true as const, questions };
+		});
+	}
+
+	/** Records the user's explicit decision from a new follow-up on the same question. */
+	validateFollowUp(
+		scope: string,
+		questionId: string,
+		input: z.output<typeof questionFollowUpAnswer>,
+	): QuestionDetail {
+		return this.write(() => {
+			const question = this.get(scope, questionId);
+			const { followUpId, lifecycle, revision, quote, option } = input;
+			const source = this.database
+				.prepare(`SELECT position,body,read_at,question_revision FROM question_event
+				WHERE question_id=? AND id=? AND kind='follow_up'`)
+				.get(questionId, followUpId);
+			if (typeof source?.body !== "string" || !source.body.includes(quote))
+				throw new TaskError("invalid_context");
+			const eventId = sourceEventId(["follow_up", scope, questionId, followUpId]);
+			if (this.matches(questionId, eventId, "validate", quote, option ?? null, null)) {
+				if (question.archived || question.decision?.id !== eventId) throw new TaskError("conflict");
+				return question;
+			}
+			if (
+				source.read_at !== null ||
+				Number(source.position) <= lifecycle ||
+				source.question_revision !== revision
+			)
+				throw new TaskError("conflict");
+			const validated = this.recordUserEvent(
+				scope,
+				questionId,
+				eventId,
+				lifecycle,
+				{ kind: "validate", option, body: quote },
+				revision,
+			);
+			this.markRead(questionId, followUpId);
+			return validated;
 		});
 	}
 

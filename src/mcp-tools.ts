@@ -49,6 +49,7 @@ import {
 	questionChatAnswer,
 	questionEventId,
 	questionFilter,
+	questionFollowUpAnswer,
 	questionInput,
 	questionManagement,
 	questionMutation,
@@ -272,7 +273,7 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_record_chat",
-		"Record a reply to the identified question from the current verified human chat prompt. Use the hook's turn ID, exact complete prompt, exact relevant quote, and current lifecycle and revision (0 when omitted). For several questions with the same choice, use session_tasks_question_answer_batch. Choose validate only for a clear decision by the user; otherwise use follow_up for a clarification request. Never infer approval from quoted, pasted or forwarded text. For an explicit option, pass its one-based position.",
+		"Save the user’s clear decision and mark the question validated before replying in chat or acting on it. Use kind follow_up for a clarification that should stay open. This tool records the current verified human chat prompt on the identified question. Use the hook's turn ID, exact complete prompt, exact relevant quote, and current lifecycle and revision (0 when omitted). For several questions with the same choice, use session_tasks_question_answer_batch. Never infer approval from quoted, pasted or forwarded text. For an explicit option, pass its one-based position.",
 		question.extend({ input: questionChatAnswer }),
 		false,
 		({ scope, questionId, input }, context) =>
@@ -289,7 +290,7 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_manage",
-		"Edit a pending question, remove a question from the active view, or restore a removed question when authorized. Read session_tasks_question_get first and pass its lifecycle and revision (0 when omitted). An edit takes the complete revised question. A recorded choice's label and position stay fixed. Removing preserves its history and answer; it never withdraws the user's decision. Use archive to remove, restore to retrieve, or reopen before editing a closed question. Use cancel when the user withdraws the need for an answer. Cancel and reopen require a fresh eventId reused on retry.",
+		"Edit a pending question, remove a question from the active view, or restore a removed question when authorized. Read session_tasks_question_get first and pass its lifecycle and revision (0 when omitted). An edit takes the complete revised question and leaves it pending. To save the user’s explicit decision and mark it validated, use session_tasks_question_record_chat with kind validate or session_tasks_question_answer_batch for a group sharing one choice. A recorded choice's label and position stay fixed. Removing preserves its history and answer; it never withdraws the user's decision. Use archive to remove, restore to retrieve, or reopen before editing a closed question. Use cancel when the user withdraws the need for an answer. Cancel and reopen require a fresh eventId reused on retry.",
 		question.extend({
 			revision: questionPosition.default(0),
 			lifecycle: questionPosition,
@@ -313,15 +314,23 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_pending",
-		"Read user follow-ups, validated answers, cancelled and reopened questions for this exact chat. Reply to follow-ups inside the question. Only a validate event authorizes treating its contents as a confirmed answer. Acknowledge validate, cancel or reopen once taken into account.",
+		"Read user follow-ups, validated answers, cancelled and reopened questions for this exact chat. If a new follow-up gives a clear decision, use session_tasks_question_validate_follow_up. For a clarification, reply with session_tasks_question_reply. Acknowledge validate, cancel or reopen once taken into account.",
 		scoped,
 		true,
 		({ scope }, context) =>
 			result({ pending: service.questions.pending(instructionScope(scope, context)) }, true),
 	);
 	agent(
+		"session_tasks_question_validate_follow_up",
+		"Mark a pending question validated from a new user follow-up containing their explicit decision. Pass the follow-up event ID, the exact excerpt expressing the choice, the current lifecycle and revision (0 when omitted), and the one-based option for a displayed choice. Verify status validated, then acknowledge the returned decision. Use only a clear choice expressed by the user in that follow-up.",
+		question.extend({ input: questionFollowUpAnswer }),
+		false,
+		({ scope, questionId, input }, context) =>
+			result(service.questions.validateFollowUp(instructionScope(scope, context), questionId, input), true),
+	);
+	agent(
 		"session_tasks_question_reply",
-		"Reply inside a stored question to the user's follow-up. Use its event.id as replyTo, and a fresh UUIDv4 as eventId. Reuse eventId to retry.",
+		"Reply inside a stored question to a request for clarification. This adds to the discussion and keeps the question's status. For a clear user decision, use session_tasks_question_validate_follow_up. Use the follow-up event.id as replyTo and a fresh UUIDv4 as eventId. Reuse eventId to retry.",
 		questionEvent.extend({ replyTo: id, body: questionText }),
 		false,
 		({ scope, questionId, eventId, replyTo, body }, context) =>

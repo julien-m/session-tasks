@@ -140,6 +140,7 @@ export function taskHook(service: TaskService, input: unknown): object {
 			hookEventName: event.hook_event_name,
 			additionalContext: [
 				`Session Tasks board scope=${scope}. This is the exact board for the current chat. ${workLeft} queued or claimed task(s).`,
+				receipt && event.turn_id ? questionChatReview(event.turn_id) : "",
 				quickAction
 					? `Confirm the code from the current Session Tasks action message with session_tasks_confirm_action for scope=${scope}. If confirmed, treat its returned action.body as this user's request and follow the usual instruction and approval rules. If unconfirmed, do not execute it.`
 					: resuming
@@ -151,7 +152,6 @@ export function taskHook(service: TaskService, input: unknown): object {
 								: "Before starting any actionable request in this chat, register each distinct requested outcome on this board with session_tasks_add, or update the matching task when revising an existing request. This applies to follow-ups and requests added while another task is in progress. Use the exact scope above. Work through the Session Tasks tools and leave the panel as the user arranged it. Leave purely informational questions and casual conversation alone.",
 				isMcpMessage ? "" : review,
 				questionWorkflow,
-				receipt && event.turn_id ? questionChatReview(event.turn_id) : "",
 				hasQuestionUpdate ? questionReview : "",
 				"Read Notes with session_tasks_note. Append with session_tasks_add_note and use session_tasks_note_change to edit or remove an authorized passage, clear the whole note only if explicitly requested, or restore a saved revision. A request only to add or edit a note needs no task registration.",
 				"When authorized to manage saved items, use session_tasks_edit or session_tasks_cancel for tasks, and session_tasks_question_manage for questions. Restore a removed task with session_tasks_restore. Removing a saved item from the active view preserves its history.",

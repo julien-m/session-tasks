@@ -34,7 +34,6 @@ test("keeps decisions, pending follow-ups and answers on the question across pro
 
 		const followUp = randomUUID();
 		const reply = randomUUID();
-		const validation = randomUUID();
 		panel.questions.userEvent(scope, questionId, followUp, question.lifecycle, {
 			kind: "follow_up",
 			body: "Et pour les exports ?",
@@ -45,6 +44,7 @@ test("keeps decisions, pending follow-ups and answers on the question across pro
 			prompt: questionWake,
 		});
 		expect(JSON.stringify(wake)).toContain("session_tasks_question_pending");
+		expect(JSON.stringify(wake)).toContain("session_tasks_question_validate_follow_up");
 		expect(JSON.stringify(wake)).not.toContain("Et pour les exports");
 		expect(agent.questions.pending(scope)[0]?.event.id).toBe(followUp);
 		const answered = agent.questions.reply(
@@ -61,27 +61,52 @@ test("keeps decisions, pending follow-ups and answers on the question across pro
 		expect(panel.questions.list(scope, false, Number.MAX_SAFE_INTEGER).pending).toBe(1);
 		expect(answered.validated).toBe(false);
 
-		const answer = { kind: "validate", option: 1, body: "Taille de page 100." } as const;
-		const validated = panel.questions.userEvent(scope, questionId, validation, question.lifecycle, answer);
-		expect(panel.questions.userEvent(scope, questionId, validation, question.lifecycle, answer)).toEqual(
-			validated,
-		);
-		expect(() =>
-			panel.questions.userEvent(scope, questionId, randomUUID(), question.lifecycle, answer),
-		).toThrow("conflict");
-		expect(panel.questions.list(scope, true, Number.MAX_SAFE_INTEGER).pending).toBe(0);
-		expect(agent.questions.pending(scope)[0]?.question.decision).toMatchObject({
-			option: 1,
-			body: "Taille de page 100.",
+		const decisionMessage = randomUUID();
+		const quote = "Je choisis le curseur.";
+		panel.questions.userEvent(scope, questionId, decisionMessage, question.lifecycle, {
+			kind: "follow_up",
+			body: quote,
 		});
-		expect(agent.questions.ack(scope, questionId, validation)).toBe(true);
+		const answer = {
+			followUpId: decisionMessage,
+			lifecycle: question.lifecycle,
+			revision: 0,
+			option: 1,
+			quote,
+		};
+		expect(() =>
+			agent.questions.validateFollowUp(scope, questionId, { ...answer, quote: "Choix inventé." }),
+		).toThrow("invalid_context");
+		expect(() =>
+			agent.questions.validateFollowUp(scope, questionId, {
+				...answer,
+				followUpId: followUp,
+				quote: "exports",
+			}),
+		).toThrow("conflict");
+		const validated = agent.questions.validateFollowUp(scope, questionId, answer);
+		expect(validated.status).toBe("validated");
+		expect(agent.questions.validateFollowUp(scope, questionId, answer)).toEqual(validated);
+		expect(validated.decision?.id).toBeTruthy();
+		expect(panel.questions.list(scope, true, Number.MAX_SAFE_INTEGER).pending).toBe(0);
+		expect(agent.questions.pending(scope)).toMatchObject([
+			{ event: { kind: "validate", option: 1, body: quote } },
+		]);
+		expect(agent.questions.ack(scope, questionId, validated.decision?.id ?? "")).toBe(true);
 		const reopen = randomUUID();
 		const reopened = panel.questions.userEvent(scope, questionId, reopen, validated.lifecycle, {
 			kind: "reopen",
 		});
-		expect(reopened.events.map((event) => event.kind)).toEqual(["follow_up", "reply", "validate", "reopen"]);
+		expect(reopened.events.map((event) => event.kind)).toEqual([
+			"follow_up",
+			"reply",
+			"follow_up",
+			"validate",
+			"reopen",
+		]);
 		expect(reopened.validated).toBe(false);
-		expect(() => agent.questions.ack(scope, questionId, validation)).toThrow("conflict");
+		expect(() => agent.questions.validateFollowUp(scope, questionId, answer)).toThrow("conflict");
+		expect(() => agent.questions.ack(scope, questionId, validated.decision?.id ?? "")).toThrow("conflict");
 		expect(panel.questions.list(scope, false, Number.MAX_SAFE_INTEGER).pending).toBe(1);
 		const stop = taskHook(agent, { hook_event_name: "Stop", session_id: session });
 		expect(JSON.stringify(stop)).toContain("session_tasks_question_pending");
@@ -127,14 +152,23 @@ test("records an explicit chat answer on the identified question with a current 
 		});
 		expect(JSON.stringify(context)).toContain("Before asking any question that expects the user to answer");
 		expect(JSON.stringify(context)).toContain("session_tasks_question_record_chat");
+		expect(JSON.stringify(context)).toContain("before replying in chat or acting on the decision");
+		expect(JSON.stringify(context)).toContain("check that each targeted answer was saved");
 		expect(JSON.stringify(context)).not.toContain(prompt);
+		const edited = service.questions.manage(scope, first.id, first.revision ?? 0, first.lifecycle, {
+			kind: "edit",
+			question: { ...input, context: "Choix de pagination pour les exports." },
+		});
+		expect(edited).toMatchObject({ status: "pending", decision: null });
+		expect(service.questions.list(scope, "pending", Number.MAX_SAFE_INTEGER).pending).toBe(2);
 		const answer = questionChatAnswer.parse({
 			turnId: turn,
 			prompt,
 			quote: "je choisis Page",
 			kind: "validate",
 			option: 2,
-			lifecycle: first.lifecycle,
+			lifecycle: edited.lifecycle,
+			revision: edited.revision,
 		});
 		expect(() => service.questions.recordChatAnswer(differentChat, first.id, answer)).toThrow(
 			"invalid_context",
@@ -151,6 +185,7 @@ test("records an explicit chat answer on the identified question with a current 
 		expect(service.questions.list(scope, true, Number.MAX_SAFE_INTEGER).items.map(({ id }) => id)).toEqual([
 			first.id,
 		]);
+		expect(service.questions.list(scope, "pending", Number.MAX_SAFE_INTEGER).pending).toBe(1);
 		const clarification = questionChatAnswer.parse({
 			turnId: turn,
 			prompt,
@@ -161,6 +196,7 @@ test("records an explicit chat answer on the identified question with a current 
 		const discussed = service.questions.recordChatAnswer(scope, second.id, clarification);
 		expect(service.questions.recordChatAnswer(scope, second.id, clarification)).toEqual(discussed);
 		expect(discussed.validated).toBe(false);
+		expect(service.questions.list(scope, "pending", Number.MAX_SAFE_INTEGER).pending).toBe(1);
 		expect(discussed.events.map(({ kind, body }) => [kind, body])).toEqual([
 			["follow_up", "quelle est la limite ?"],
 		]);
