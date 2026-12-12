@@ -45,16 +45,17 @@ import {
 import { catalog } from "./messages.ts";
 import {
 	questionAuthoring,
+	questionAutoAuthoring,
 	questionBatchAnswer,
 	questionChatAnswer,
 	questionEventId,
 	questionFilter,
 	questionFollowUpAnswer,
 	questionInput,
+	questionListStatus,
 	questionManagement,
 	questionMutation,
 	questionPosition,
-	questionStatus,
 	questionText,
 } from "./questions-contract.ts";
 import type { QuickActions } from "./quick-actions.ts";
@@ -199,7 +200,7 @@ export function createTaskMcp(
 	const questionEvent = question.extend(questionEventId.shape);
 	const beforeQuestion = questionPosition.default(Number.MAX_SAFE_INTEGER);
 	const questionList = scoped.extend({
-		status: questionStatus.optional(),
+		status: questionListStatus.optional(),
 		validated: z.boolean().default(false),
 		before: beforeQuestion,
 	});
@@ -214,6 +215,30 @@ export function createTaskMcp(
 			service.questions.savePanelFilter(instructionScope(scope, context), filter);
 			return { saved: true };
 		},
+	);
+	panel("task_panel_question_auto_validation", scoped, true, ({ scope }, context) => ({
+		enabled: service.questions.autoValidationEnabled(instructionScope(scope, context)),
+	}));
+	panel(
+		"task_panel_set_question_auto_validation",
+		scoped.extend({ enabled: z.boolean() }),
+		false,
+		({ scope, enabled }, context) => {
+			service.questions.setAutoValidation(instructionScope(scope, context), enabled);
+			return { enabled };
+		},
+	);
+	panel(
+		"task_panel_defer_question_auto_validation",
+		question.extend({ lifecycle: questionPosition, revision: questionPosition.optional() }),
+		false,
+		({ scope, questionId, lifecycle, revision }, context) =>
+			service.questions.deferAutoValidation(
+				instructionScope(scope, context),
+				questionId,
+				lifecycle,
+				revision,
+			),
 	);
 
 	panel("task_panel_questions", questionList, true, ({ scope, status, validated, before }, context) =>
@@ -246,7 +271,7 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_add",
-		`Before asking any question that expects a user answer, save it in this chat. Supply a UUIDv4 and reuse it on retry. Options can be empty for free text; otherwise give the recommended one-based option and why. Tell the user it is in Session Tasks → Questions. Wait for explicit validation. ${questionAuthoring}`,
+		`Before asking any question that expects a user answer, save it in this chat. Supply a UUIDv4 and reuse it on retry. Options can be empty for free text; otherwise give the recommended one-based option and why. Tell the user it is in Session Tasks → Questions. ${questionAuthoring} ${questionAutoAuthoring}`,
 		question.extend({ input: questionInput }),
 		false,
 		({ scope, questionId, input }, context) =>

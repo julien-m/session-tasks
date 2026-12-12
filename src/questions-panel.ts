@@ -49,6 +49,7 @@ function inputLabel(text: string, field: HTMLTextAreaElement): HTMLLabelElement 
 export function createQuestionsPanel(host: QuestionsHost) {
 	const t = questionsCatalog(host.locale);
 	const dates = new Intl.DateTimeFormat(host.locale, { dateStyle: "short", timeStyle: "short" });
+	const deadlineTimes = new Intl.DateTimeFormat(host.locale, { timeStyle: "medium" });
 	const numbers = new Intl.NumberFormat(host.locale);
 	const view = node("div", undefined, "board-list questions-view");
 	const feedback = node("div", undefined, "questions-feedback");
@@ -60,12 +61,23 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	filterControls.setAttribute("aria-label", t.filterGroup);
 	filterBar.append(filterControls);
 	filterBar.hidden = true;
-	const filterButtons = (["all", "pending", "validated"] as const).map((value) => {
+	const filterButtons = (["all", "pending", "validated", "automatic"] as const).map((value) => {
 		const toggle = button(t.filters[value], () => void selectFilter(value));
 		filterControls.append(toggle);
 		return { value, toggle };
 	});
-	view.append(feedback, content);
+	const autoSettings = node("div", undefined, "questions-stack");
+	const autoLabel = node("label", undefined, "question-chain");
+	const autoCheck = node("input");
+	autoCheck.type = "checkbox";
+	autoCheck.name = "question-auto-validation";
+	autoCheck.setAttribute("aria-describedby", "question-auto-help");
+	const autoHelp = node("p", t.autoHelp, "meta");
+	autoHelp.id = "question-auto-help";
+	autoLabel.append(autoCheck, node("span", t.autoToggle));
+	autoSettings.append(autoLabel, autoHelp);
+	autoSettings.hidden = true;
+	view.append(autoSettings, feedback, content);
 	let generation = 0;
 	let filter: QuestionFilter = "all";
 	let filterLoaded = false;
@@ -76,8 +88,11 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	let saving = false;
 	let selected: string | undefined;
 	let detail: QuestionDetail | undefined;
-	const listStates = ["pending", "validated", "cancelled"] as const;
-	let pages: [QuestionPage, QuestionPage, QuestionPage] | undefined;
+	const listStates = ["pending", "validated", "automatic", "cancelled"] as const;
+	const listQueries = ["pending", "manual", "automatic", "cancelled"] as const;
+	let pages: QuestionPage[] | undefined;
+	let autoSaving = false;
+	let supportsAutoValidation = false;
 	let signature = "";
 	let followUp = "";
 	let answer = "";
@@ -89,9 +104,33 @@ export function createQuestionsPanel(host: QuestionsHost) {
 	let wakeSequence = 0;
 	let unconfirmedWrite: { key: string; eventId: string } | undefined;
 
+	autoCheck.onchange = () => {
+		const scope = filterScope;
+		const requested = autoCheck.checked;
+		autoSaving = true;
+		autoCheck.disabled = true;
+		void host
+			.call<{ enabled: boolean }>("set_question_auto_validation", { enabled: requested })
+			.then(({ enabled }) => {
+				if (filterScope === scope) autoCheck.checked = enabled;
+			})
+			.catch(() => {
+				if (filterScope !== scope) return;
+				autoCheck.checked = !requested;
+				showFeedback(t.autoSaveError);
+			})
+			.finally(() => {
+				if (filterScope !== scope) return;
+				autoSaving = false;
+				autoCheck.disabled = false;
+				void refresh(true);
+			});
+	};
+
 	function syncFilterButtons(): void {
 		filterBar.hidden = !!selected || !filterLoaded;
 		for (const { value, toggle } of filterButtons) {
+			toggle.hidden = value === "automatic" && !supportsAutoValidation;
 			toggle.setAttribute("aria-pressed", String(value === filter));
 			toggle.setAttribute("aria-disabled", String(filterSaving));
 		}
@@ -153,6 +192,10 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		filterScope++;
 		filterLoaded = false;
 		filterSaving = false;
+		autoSaving = false;
+		supportsAutoValidation = false;
+		autoCheck.disabled = false;
+		autoSettings.hidden = true;
 		filter = "all";
 		requesting = false;
 		saving = false;
@@ -177,8 +220,19 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		requesting = true;
 		const origin = generation;
 		try {
-			const pending = await host.call<QuestionPage>("questions");
+			const [pending, auto] = await Promise.all([
+				host.call<QuestionPage>("questions"),
+				visible
+					? host.call<{ enabled: boolean }>("question_auto_validation").catch(() => undefined)
+					: undefined,
+			]);
 			if (generation !== origin) return;
+			if (auto && !autoSaving) {
+				supportsAutoValidation = true;
+				autoCheck.checked = auto.enabled;
+				autoSettings.hidden = false;
+				syncFilterButtons();
+			}
 			updatePending(pending.pending);
 			if (!visible) return;
 			if (selected) {
@@ -204,8 +258,14 @@ export function createQuestionsPanel(host: QuestionsHost) {
 				}
 				return;
 			}
-			const [validated, cancelled, settings] = await Promise.all([
-				host.call<QuestionPage>("questions", { validated: true }),
+			const [validated, automatic, cancelled, settings] = await Promise.all([
+				host.call<QuestionPage>(
+					"questions",
+					supportsAutoValidation ? { status: "manual" } : { validated: true },
+				),
+				supportsAutoValidation
+					? host.call<QuestionPage>("questions", { status: "automatic" })
+					: { items: [], pending: pending.pending, more: false },
 				host.call<QuestionPage>("questions", { status: "cancelled" }),
 				filterLoaded
 					? undefined
@@ -218,11 +278,12 @@ export function createQuestionsPanel(host: QuestionsHost) {
 				filterLoaded = true;
 				syncFilterButtons();
 			}
-			const next = JSON.stringify([pending, validated, cancelled]);
+			const next = JSON.stringify([pending, validated, automatic, cancelled]);
 			if (next === signature && !restored) return;
 			pages = [
 				pending,
 				validated,
+				automatic,
 				{ ...cancelled, items: cancelled.items.filter((item) => item.status === "cancelled") },
 			];
 			signature = next;
@@ -266,7 +327,9 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		}
 		for (const [index, page] of visible) {
 			const section = node("section", undefined, "questions-stack");
-			const caption = t[listStates[index as 0 | 1 | 2]];
+			const state = listStates[index];
+			if (!state) continue;
+			const caption = state === "automatic" ? t.filters.automatic : t[state];
 			const heading = index ? caption : `${caption} · ${numbers.format(page.pending)}`;
 			const sectionTitle = node("h2", heading);
 			sectionTitle.tabIndex = -1;
@@ -309,12 +372,11 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		requesting = true;
 		try {
 			const next = await host.call<QuestionPage>("questions", {
-				status: listStates[index as 0 | 1 | 2],
-				validated: index === 1,
+				status: index === 1 && !supportsAutoValidation ? "validated" : listQueries[index],
 				before: items.at(-1)?.position,
 			});
 			if (generation !== origin || !pages) return;
-			pages[index as 0 | 1 | 2] = { ...next, items: [...items, ...next.items] };
+			pages[index] = { ...next, items: [...items, ...next.items] };
 			renderList();
 		} catch {
 			if (generation === origin) showFeedback(t.loadError);
@@ -353,10 +415,23 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		if (saving) return;
 		const origin = generation;
 		control.disabled = true;
-		const next = chain ? await nextQuestion(question).catch(() => undefined) : undefined;
-		if (generation === origin) {
-			control.disabled = false;
-			navigate(next);
+		try {
+			if (question.autoValidationDueAt !== undefined) {
+				await host.call("defer_question_auto_validation", {
+					questionId: question.id,
+					lifecycle: question.lifecycle,
+					revision: question.revision,
+				});
+			}
+			const next = chain ? await nextQuestion(question).catch(() => undefined) : undefined;
+			if (generation === origin) navigate(next);
+		} catch {
+			if (generation === origin) {
+				showFeedback(t.saveError);
+				void refresh(true);
+			}
+		} finally {
+			if (generation === origin) control.disabled = false;
 		}
 	}
 
@@ -550,7 +625,10 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		};
 		form.append(heading);
 		if (question.options.length) form.append(choices(question, true));
-		const skip = button(t.skip, () => void skipQuestion(question, skip));
+		const skip = button(
+			question.autoValidationDueAt === undefined ? t.skip : t.autoSkip,
+			() => void skipQuestion(question, skip),
+		);
 		const cancel = button(t.cancel, () => void write(question, { kind: "cancel" }, cancel));
 		actions.append(skip, cancel, confirm);
 		form.append(inputLabel(t.personal, text), actions);
@@ -559,7 +637,9 @@ export function createQuestionsPanel(host: QuestionsHost) {
 
 	function savedAnswer(question: QuestionDetail, decision: QuestionEvent): HTMLElement {
 		const section = node("section", undefined, "question-box question-validated questions-stack");
-		section.append(node("h3", t.savedAnswer), time(decision.at, dates));
+		section.append(node("h3", decision.automatic ? t.automatic : t.savedAnswer), time(decision.at, dates));
+		if (decision.automatic && question.autoValidationReason)
+			section.append(node("p", question.autoValidationReason));
 		const option = question.options.find((item) => item.position === decision.option);
 		if (option) section.append(node("strong", option.label));
 		if (decision.body) section.append(host.markdown(decision.body));
@@ -584,7 +664,11 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		add(t.created, question.createdAt);
 		for (const event of question.events) {
 			if (event.kind === "validate") {
-				add(t.confirmation, event.at, event.id === question.decision?.id ? undefined : event);
+				add(
+					event.automatic ? t.automatic : t.confirmation,
+					event.at,
+					event.id === question.decision?.id ? undefined : event,
+				);
 			}
 			if (event.kind === "reopen") add(t.reopened, event.at);
 			if (event.kind === "cancel") add(t.cancelledByYou, event.at);
@@ -607,7 +691,10 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		const state = question.status ?? (question.validated ? "validated" : "pending");
 		const status = {
 			pending: { label: t.pending, className: "question-state" },
-			validated: { label: t.confirmation, className: "question-state question-state-done" },
+			validated: {
+				label: question.automatic ? t.automatic : t.confirmation,
+				className: "question-state question-state-done",
+			},
 			cancelled: { label: t.cancelledByYou, className: "question-state question-state-cancelled" },
 		}[state];
 		const heading = node("h2", question.title);
@@ -624,6 +711,11 @@ export function createQuestionsPanel(host: QuestionsHost) {
 				: undefined;
 		if (pendingLabel) top.append(pendingLabel);
 		if (question.context) top.append(host.markdown(question.context));
+		if (question.autoValidationDueAt !== undefined) {
+			const deadline = node("p", `${t.autoAt} `, "meta");
+			deadline.append(time(question.autoValidationDueAt, deadlineTimes));
+			top.append(deadline);
+		}
 		content.replaceChildren(top);
 		if (state !== "pending") {
 			if (question.decision) content.append(savedAnswer(question, question.decision));

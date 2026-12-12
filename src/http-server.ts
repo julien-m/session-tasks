@@ -9,6 +9,7 @@ import manifest from "../plugin.json" with { type: "json" };
 import { localCodexProjects } from "./codex-projects.ts";
 import { MAX_UPLOAD_BYTES } from "./contract.ts";
 import { createTaskMcp } from "./mcp-tools.ts";
+import { startQuestionAutoValidation } from "./question-auto-worker.ts";
 import { QuickActions } from "./quick-actions.ts";
 import { openDatabase, TaskRepository } from "./repository.ts";
 import { DEFAULT_PORT, databasePath, HOST } from "./runtime.ts";
@@ -25,6 +26,7 @@ const database = openDatabase(databasePath());
 const tasks = new TaskRepository(database);
 const projects = localCodexProjects();
 const service = new TaskService(tasks, Date.now, projects);
+const stopQuestionAutoValidation = startQuestionAutoValidation(service.questions);
 const actions = new QuickActions(database, tasks, projects);
 const html = readFileSync(new URL("./tasks.html", import.meta.url), "utf8");
 const handler = createMcpHandler(() => createTaskMcp(service, html, manifest.version, actions), {
@@ -60,6 +62,7 @@ const server = createServer({ requestTimeout: 15000, headersTimeout: 10000 }, (r
 server.listen(port, HOST);
 
 const stop = () => {
+	stopQuestionAutoValidation();
 	void handler.close().finally(() => {
 		server.closeAllConnections();
 		server.close(() => database.close());

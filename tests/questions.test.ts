@@ -5,9 +5,146 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
 import { taskHook } from "../src/hook.ts";
-import { questionChatAnswer, questionInput, questionWake } from "../src/questions-contract.ts";
+import { QuestionRepository } from "../src/question-repository.ts";
+import {
+	questionAutoDelayMs,
+	questionChatAnswer,
+	questionInput,
+	questionWake,
+} from "../src/questions-contract.ts";
 import { openDatabase, TaskRepository } from "../src/repository.ts";
 import { TaskService } from "../src/task-service.ts";
+
+test("automatically selects only eligible recommendations in the opted-in chat after the deadline", () => {
+	const db = openDatabase(":memory:");
+	try {
+		const repository = new TaskRepository(db);
+		const service = new TaskService(repository);
+		let now = Date.now();
+		const questionStore = new QuestionRepository(
+			db,
+			(scope) => repository.assertScope(scope),
+			(action) => repository.write(action),
+			() => now,
+		);
+		const scope = service.bind(randomUUID());
+		const other = service.bind(randomUUID());
+		const input = questionInput.parse({
+			title: "Quel libellé pour le titre des exports ?",
+			options: [{ label: "Exports" }, { label: "Fichiers exportés" }],
+			recommendation: { option: 2, reason: "Le libellé décrit le contenu de la liste." },
+			autoValidation: { category: "label", reason: "Seul le texte du titre change." },
+		});
+		const existing = questionStore.add(scope, randomUUID(), input);
+		expect(existing.autoValidationDueAt).toBeUndefined();
+		questionStore.setAutoValidation(scope, true);
+		questionStore.savePanelFilter(scope, "automatic");
+		expect(questionStore.readPanelFilter(scope)).toBe("automatic");
+		expect(questionStore.readPanelFilter(other)).toBe("all");
+		expect(questionStore.autoValidationEnabled(other)).toBe(false);
+		const otherQuestion = questionStore.add(other, randomUUID(), input);
+		const { autoValidation, ...manualInput } = input;
+		const sensitive = questionStore.add(scope, randomUUID(), {
+			...manualInput,
+			title: "Qui peut exporter les documents ?",
+		});
+		const misclassified = questionStore.add(scope, randomUUID(), {
+			...input,
+			title: "Quel libellé pour le choix des droits de suppression ?",
+		});
+		expect(
+			questionInput.safeParse({ ...input, autoValidation: { ...autoValidation, category: "permissions" } })
+				.success,
+		).toBe(false);
+		const scheduled = questionStore.add(scope, randomUUID(), input);
+		expect(scheduled.autoValidationDueAt).toBe(now + questionAutoDelayMs);
+		const overridden = questionStore.add(scope, randomUUID(), input);
+		questionStore.userEvent(scope, overridden.id, randomUUID(), overridden.lifecycle, {
+			kind: "validate",
+			option: 1,
+		});
+		const discussed = questionStore.add(scope, randomUUID(), input);
+		questionStore.userEvent(scope, discussed.id, randomUUID(), discussed.lifecycle, {
+			kind: "follow_up",
+			body: "Quel impact sur le filtre ?",
+		});
+		const deferred = questionStore.add(scope, randomUUID(), input);
+		questionStore.deferAutoValidation(scope, deferred.id, deferred.lifecycle);
+		const edited = questionStore.add(scope, randomUUID(), input);
+		questionStore.manage(scope, edited.id, 0, edited.lifecycle, {
+			kind: "edit",
+			question: { ...input, context: "Question mise à jour." },
+		});
+		now += questionAutoDelayMs - 1;
+		questionStore.settleDueAutoValidations();
+		expect(questionStore.get(scope, scheduled.id).status).toBe("pending");
+		now++;
+		questionStore.settleDueAutoValidations();
+		questionStore.settleDueAutoValidations();
+		const answer = questionStore.get(scope, scheduled.id);
+		expect(answer).toMatchObject({
+			status: "validated",
+			automatic: true,
+			decision: { kind: "validate", automatic: true, option: 2, body: null },
+			events: [{ kind: "validate", automatic: true }],
+			autoValidationReason: autoValidation?.reason,
+		});
+		expect(questionStore.list(scope, "automatic", Number.MAX_SAFE_INTEGER).items.map(({ id }) => id)).toEqual(
+			[scheduled.id],
+		);
+		expect(questionStore.list(scope, "manual", Number.MAX_SAFE_INTEGER).items.map(({ id }) => id)).toEqual([
+			overridden.id,
+		]);
+		for (const { id } of [existing, sensitive, misclassified, discussed, deferred, edited]) {
+			expect(questionStore.get(scope, id)).toMatchObject({ status: "pending", decision: null });
+		}
+		expect(questionStore.get(other, otherQuestion.id).status).toBe("pending");
+		const reopened = questionStore.userEvent(scope, scheduled.id, randomUUID(), answer.lifecycle, {
+			kind: "reopen",
+		});
+		expect(reopened.status).toBe("pending");
+		expect(reopened.events[0]).toMatchObject({ automatic: true });
+		questionStore.userEvent(scope, scheduled.id, randomUUID(), reopened.lifecycle, {
+			kind: "validate",
+			option: 1,
+		});
+		expect(questionStore.get(scope, scheduled.id).decision?.automatic).toBeUndefined();
+		const disabled = questionStore.add(scope, randomUUID(), input);
+		questionStore.setAutoValidation(scope, false);
+		questionStore.setAutoValidation(scope, true);
+		now += questionAutoDelayMs;
+		questionStore.settleDueAutoValidations();
+		expect(questionStore.get(scope, disabled.id)).toMatchObject({ status: "pending", decision: null });
+		const nearDeadline = questionStore.add(scope, randomUUID(), input);
+		const unanswered = questionStore.add(scope, randomUUID(), input);
+		const turnId = randomUUID();
+		const prompt = "Je choisis « Exports » pour la première question.";
+		now += questionAutoDelayMs - 1;
+		expect(questionStore.observeChatPrompt(scope, turnId, prompt)).toBe(true);
+		now++;
+		questionStore.settleDueAutoValidations();
+		expect(questionStore.get(scope, nearDeadline.id).status).toBe("pending");
+		expect(
+			questionStore.recordChatAnswer(scope, nearDeadline.id, {
+				kind: "validate",
+				turnId,
+				prompt,
+				quote: prompt,
+				option: 1,
+				lifecycle: nearDeadline.lifecycle,
+			}).decision,
+		).toMatchObject({ option: 1 });
+		questionStore.finishAutoValidationHold(scope, randomUUID());
+		questionStore.settleDueAutoValidations();
+		expect(questionStore.get(scope, unanswered.id).status).toBe("pending");
+		questionStore.finishAutoValidationHold(scope, turnId);
+		questionStore.settleDueAutoValidations();
+		expect(questionStore.get(scope, unanswered.id).decision).toMatchObject({ automatic: true, option: 2 });
+		expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+	} finally {
+		db.close();
+	}
+});
 
 test("keeps decisions, pending follow-ups and answers on the question across process connections", () => {
 	const folder = mkdtempSync(join(tmpdir(), "session-tasks-questions-"));

@@ -102,6 +102,36 @@ LEFT JOIN question_change c ON c.question_id=q.id AND c.revision=(
 );
 CREATE VIEW IF NOT EXISTS question_summary AS
 SELECT * FROM question_status WHERE status <> 'cancelled';
+-- Keep the new settings additive so older hosts can still use their original filters.
+CREATE TABLE IF NOT EXISTS question_auto_settings (
+  scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
+  auto_filter INTEGER NOT NULL DEFAULT 0 CHECK(auto_filter IN (0,1))
+) STRICT;
+CREATE TABLE IF NOT EXISTS question_auto_validation (
+  question_id TEXT NOT NULL PRIMARY KEY REFERENCES question(id) ON DELETE CASCADE,
+  due_at INTEGER NOT NULL CHECK(due_at BETWEEN 0 AND 9007199254740991),
+  category TEXT NOT NULL CHECK(category IN ('label','wording','visual_order')),
+  reason TEXT NOT NULL CHECK(length(reason) BETWEEN 1 AND 500 AND instr(reason,char(0))=0),
+  event_id TEXT UNIQUE,
+  FOREIGN KEY(question_id,event_id) REFERENCES question_event(question_id,id) ON DELETE CASCADE
+) STRICT;
+CREATE INDEX IF NOT EXISTS question_auto_due ON question_auto_validation(due_at,question_id)
+  WHERE event_id IS NULL;
+CREATE TABLE IF NOT EXISTS question_auto_validation_hold (
+  scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
+  turn_id TEXT NOT NULL CHECK(length(CAST(turn_id AS BLOB)) BETWEEN 1 AND 256),
+  started_at INTEGER NOT NULL CHECK(started_at BETWEEN 0 AND 9007199254740991)
+) STRICT;
+CREATE VIEW IF NOT EXISTS scheduled_question_validation AS
+SELECT a.question_id, a.due_at, a.reason, q.scope, q.recommended_option
+FROM question_auto_validation a
+JOIN managed_question q ON q.id=a.question_id
+JOIN question_auto_settings s ON s.scope=q.scope AND s.enabled=1
+WHERE a.event_id IS NULL AND q.lifecycle=0 AND q.revision=0 AND q.archived=0
+  AND q.recommended_option IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM question_event e WHERE e.question_id=q.id AND e.kind='follow_up'
+  );
 `;
 
 /** Updates the Questions event constraint without changing the shared board schema version. */
@@ -123,6 +153,7 @@ export function migrateQuestionCancellations(database: DatabaseSync): void {
 				INSERT INTO question_event_next (position,id,question_id,kind,body,option,reply_to,created_at,read_at)
 					SELECT position,id,question_id,kind,body,option,reply_to,created_at,read_at FROM question_event;
 				DROP VIEW IF EXISTS question_summary;
+				DROP VIEW IF EXISTS scheduled_question_validation;
 				DROP TABLE question_event;
 				ALTER TABLE question_event_next RENAME TO question_event;
 				${QUESTION_SCHEMA}

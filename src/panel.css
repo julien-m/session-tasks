@@ -1528,7 +1528,7 @@ dialog[data-layout="instruction"] h2 {
 	overflow-wrap: anywhere;
 }
 
-.questions-view .questions-stack {
+.questions-view .questions-stack:not([hidden]) {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-sm);

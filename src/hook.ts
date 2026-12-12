@@ -84,8 +84,10 @@ export function taskHook(service: TaskService, input: unknown): object {
 			if (
 				!service.listInstructionEntries(scope, false, false, "finish").length ||
 				!service.checkpointFinish(scope, event.turn_id)
-			)
+			) {
+				service.questions.finishAutoValidationHold(scope, event.turn_id);
 				return {};
+			}
 			return {
 				decision: "block",
 				reason: `Before closing this turn, read session_tasks_instructions with scope=${scope} and moment="finish". Apply the relevant finish instructions once. ${stopContinuation} ${workBoundaries}`,

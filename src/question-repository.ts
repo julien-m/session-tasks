@@ -5,12 +5,14 @@ import type { z } from "zod";
 import { TaskError } from "./contract.ts";
 import {
 	CHAT_ANSWER_PROMPT_LIMIT,
+	eligibleAutoValidation,
 	type QuestionDetail,
 	type QuestionEvent,
 	type QuestionFilter,
+	type QuestionListStatus,
 	type QuestionPage,
-	type QuestionStatus,
 	type QuestionSummary,
+	questionAutoDelayMs,
 	type questionBatchAnswer,
 	type questionChatAnswer,
 	type questionFollowUpAnswer,
@@ -20,28 +22,47 @@ import {
 } from "./questions-contract.ts";
 
 const PAGE_SIZE = 30;
-const columns =
-	"id, position, title, created_at AS createdAt, lifecycle, validated, status, revision, archived";
-const eventColumns = "id, position, kind, body, option, reply_to AS replyTo, created_at AS at";
+const columns = `id, position, title, created_at AS createdAt, lifecycle, validated, status, revision, archived,
+	EXISTS (SELECT 1 FROM question_auto_validation a
+		JOIN question_event e ON e.id=a.event_id
+		WHERE a.question_id=q.id AND e.position=q.lifecycle) AS automatic,
+	(SELECT due_at FROM scheduled_question_validation WHERE question_id=q.id) AS dueAt`;
+const eventColumns = `id, position, kind, body, option, reply_to AS replyTo, created_at AS at,
+	EXISTS (SELECT 1 FROM question_auto_validation WHERE event_id=e.id) AS automatic`;
+// A human turn that began before the deadline can still record its choice. Bound the hold
+// so the deadline can recover if the host exits without a Stop hook.
+const dueConditions = `a.event_id IS NULL AND a.due_at<=? AND NOT EXISTS (
+	SELECT 1 FROM question_auto_validation_hold h
+	JOIN question_chat_prompt p ON p.scope=h.scope AND p.turn_id=h.turn_id
+	WHERE h.scope=q.scope AND h.started_at>=q.created_at AND h.started_at<a.due_at AND h.started_at>?
+)`;
 export const pendingQuestionEvents = `SELECT e.position, e.id, q.id AS questionId, e.kind
 FROM managed_question q JOIN question_event e ON e.question_id=q.id
 WHERE q.scope=? AND q.archived=0 AND e.read_at IS NULL AND e.kind IN ('follow_up','validate','reopen','cancel')
 AND (e.kind='follow_up' OR e.position=q.lifecycle)`;
-type SummaryRow = Omit<QuestionSummary, "validated" | "revision" | "archived"> & {
+type SummaryRow = Omit<QuestionSummary, "validated" | "revision" | "archived" | "automatic"> & {
 	validated: 0 | 1;
 	revision: number;
 	archived: 0 | 1;
+	automatic: 0 | 1;
+	dueAt: number | null;
 };
+type EventRow = Omit<QuestionEvent, "automatic"> & { automatic: 0 | 1 };
 type Management = z.output<typeof questionManagement>;
 type Batch = z.output<typeof questionBatchAnswer>;
 
-function summary({ validated, revision, archived, ...row }: SummaryRow): QuestionSummary {
+function summary({ validated, revision, archived, automatic, dueAt, ...row }: SummaryRow): QuestionSummary {
 	return {
 		...row,
 		validated: !!validated,
 		...(revision ? { revision } : {}),
 		...(archived ? { archived: true } : {}),
+		...(automatic ? { automatic: true } : {}),
+		...(dueAt !== null ? { autoValidationDueAt: dueAt } : {}),
 	};
+}
+function questionEvent({ automatic, ...row }: EventRow): QuestionEvent {
+	return { ...row, ...(automatic ? { automatic: true } : {}) };
 }
 type Input = z.output<typeof questionInput>;
 type Mutation = z.output<typeof questionMutation>;
@@ -66,32 +87,116 @@ export class QuestionRepository {
 
 	readPanelFilter(scope: string): QuestionFilter {
 		this.assertScope(scope);
-		const row = this.database.prepare("SELECT filter FROM question_panel_view WHERE scope=?").get(scope) as
-			| { filter: QuestionFilter }
-			| undefined;
+		const row = this.database
+			.prepare(`SELECT CASE WHEN s.auto_filter=1 THEN 'automatic' ELSE f.filter END AS filter
+			FROM board b LEFT JOIN question_panel_view f ON f.scope=b.scope
+			LEFT JOIN question_auto_settings s ON s.scope=b.scope WHERE b.scope=?`)
+			.get(scope) as { filter: QuestionFilter | null } | undefined;
 		return row?.filter ?? "all";
 	}
 
 	savePanelFilter(scope: string, filter: QuestionFilter): void {
 		this.assertScope(scope);
-		this.database
-			.prepare(`INSERT INTO question_panel_view(scope,filter) VALUES (?,?)
-			ON CONFLICT(scope) DO UPDATE SET filter=excluded.filter`)
-			.run(scope, filter);
+		this.write(() => {
+			this.database
+				.prepare(`INSERT INTO question_auto_settings(scope,auto_filter) VALUES (?,?)
+					ON CONFLICT(scope) DO UPDATE SET auto_filter=excluded.auto_filter`)
+				.run(scope, Number(filter === "automatic"));
+			if (filter !== "automatic") {
+				this.database
+					.prepare(`INSERT INTO question_panel_view(scope,filter) VALUES (?,?)
+					ON CONFLICT(scope) DO UPDATE SET filter=excluded.filter`)
+					.run(scope, filter);
+			}
+		});
 	}
 
-	list(scope: string, status: QuestionStatus | boolean, before: number, archived = false): QuestionPage {
+	autoValidationEnabled(scope: string): boolean {
+		this.assertScope(scope);
+		return (
+			this.database.prepare("SELECT enabled FROM question_auto_settings WHERE scope=?").get(scope)
+				?.enabled === 1
+		);
+	}
+
+	setAutoValidation(scope: string, enabled: boolean): void {
+		this.assertScope(scope);
+		this.write(() => {
+			this.database
+				.prepare(`INSERT INTO question_auto_settings(scope,enabled) VALUES (?,?)
+				ON CONFLICT(scope) DO UPDATE SET enabled=excluded.enabled`)
+				.run(scope, Number(enabled));
+			if (!enabled)
+				this.database
+					.prepare(`DELETE FROM question_auto_validation WHERE event_id IS NULL
+				AND question_id IN (SELECT id FROM question WHERE scope=?)`)
+					.run(scope);
+		});
+	}
+
+	deferAutoValidation(scope: string, questionId: string, lifecycle: number, revision = 0): QuestionDetail {
+		return this.write(() => {
+			const current = this.get(scope, questionId);
+			if (current.lifecycle !== lifecycle || (current.revision ?? 0) !== revision)
+				throw new TaskError("conflict");
+			if (current.archived || current.status !== "pending") throw new TaskError("invalid_state");
+			this.database
+				.prepare("DELETE FROM question_auto_validation WHERE question_id=? AND event_id IS NULL")
+				.run(questionId);
+			return this.get(scope, questionId);
+		});
+	}
+
+	/** Settles due recommendations in one transaction, including rechecking eligibility against other writers. */
+	settleDueAutoValidations(): void {
+		const now = this.now();
+		const expiredHold = now - 2 * questionAutoDelayMs;
+		if (
+			!this.database
+				.prepare(`SELECT 1 FROM question_auto_validation a JOIN question q ON q.id=a.question_id
+				WHERE ${dueConditions} LIMIT 1`)
+				.get(now, expiredHold)
+		)
+			return;
+		this.write(() => {
+			const due = this.database
+				.prepare(`SELECT a.question_id AS id, s.recommended_option AS option
+				FROM question_auto_validation a JOIN question q ON q.id=a.question_id
+				LEFT JOIN scheduled_question_validation s ON s.question_id=a.question_id
+				WHERE ${dueConditions} ORDER BY a.due_at,a.question_id LIMIT ?`)
+				.all(now, expiredHold, PAGE_SIZE) as Array<{ id: string; option: number | null }>;
+			for (const { id, option } of due) {
+				if (option === null) {
+					this.database.prepare("DELETE FROM question_auto_validation WHERE question_id=?").run(id);
+				} else {
+					const eventId = sourceEventId(["auto-validation", id]);
+					this.insertEvent(id, 0, eventId, "validate", null, option, null);
+					this.database
+						.prepare("UPDATE question_auto_validation SET event_id=? WHERE question_id=?")
+						.run(eventId, id);
+				}
+			}
+		});
+	}
+
+	list(scope: string, status: QuestionListStatus | boolean, before: number, archived = false): QuestionPage {
 		this.assertScope(scope);
 		const selected = typeof status === "boolean" ? (status ? "validated" : "pending") : status;
+		const currentStatus = selected === "manual" || selected === "automatic" ? "validated" : selected;
+		const automatic = selected === "automatic" ? 1 : selected === "manual" ? 0 : null;
 		const rows = this.database
-			.prepare(`SELECT ${columns} FROM managed_question
-			WHERE scope=? AND archived=? AND (?=1 OR status=?) AND position<? ORDER BY position DESC LIMIT ?`)
+			.prepare(`SELECT * FROM (
+				SELECT ${columns} FROM managed_question q
+				WHERE scope=? AND archived=? AND (?=1 OR status=?) AND position<?
+			) WHERE (? IS NULL OR automatic=?) ORDER BY position DESC LIMIT ?`)
 			.all(
 				scope,
 				Number(archived),
 				Number(archived),
-				selected,
+				currentStatus,
 				before,
+				automatic,
+				automatic,
 				PAGE_SIZE + 1,
 			) as unknown as SummaryRow[];
 		const pending = Number(
@@ -110,26 +215,32 @@ export class QuestionRepository {
 
 	get(scope: string, questionId: string, before = Number.MAX_SAFE_INTEGER): QuestionDetail {
 		const row = this.database
-			.prepare(`SELECT ${columns}, context, recommended_option AS recommendedOption, reason
-			FROM managed_question WHERE id=? AND scope=?`)
+			.prepare(`SELECT ${columns}, context, recommended_option AS recommendedOption, reason,
+				(SELECT reason FROM question_auto_validation WHERE question_id=q.id) AS autoReason
+			FROM managed_question q WHERE id=? AND scope=?`)
 			.get(questionId, scope) as
-			| (SummaryRow & Pick<QuestionDetail, "context" | "recommendedOption" | "reason">)
+			| (SummaryRow &
+					Pick<QuestionDetail, "context" | "recommendedOption" | "reason"> & { autoReason: string | null })
 			| undefined;
 		if (!row) throw new TaskError("not_found");
 		const options = this.database
 			.prepare("SELECT position,label,description FROM question_option WHERE question_id=? ORDER BY position")
 			.all(questionId) as unknown as QuestionDetail["options"];
 		const events = this.database
-			.prepare(`SELECT ${eventColumns} FROM question_event
+			.prepare(`SELECT ${eventColumns} FROM question_event e
 			WHERE question_id=? AND position<? ORDER BY position DESC LIMIT ?`)
-			.all(questionId, before, PAGE_SIZE + 1) as unknown as QuestionEvent[];
+			.all(questionId, before, PAGE_SIZE + 1) as unknown as EventRow[];
+		const { context, recommendedOption, reason, autoReason, ...state } = row;
 		return {
-			...summary(row),
-			context: row.context,
-			recommendedOption: row.recommendedOption,
-			reason: row.reason,
+			...summary(state),
+			context,
+			recommendedOption,
+			reason,
+			...(autoReason && (state.automatic || state.dueAt !== null)
+				? { autoValidationReason: autoReason }
+				: {}),
 			options,
-			events: events.slice(0, PAGE_SIZE).reverse(),
+			events: events.slice(0, PAGE_SIZE).reverse().map(questionEvent),
 			decision: row.validated ? this.eventAt(row.lifecycle) : null,
 			more: events.length > PAGE_SIZE,
 		};
@@ -138,6 +249,7 @@ export class QuestionRepository {
 	add(scope: string, questionId: string, input: Input): QuestionDetail {
 		this.assertScope(scope);
 		return this.write(() => {
+			const createdAt = this.now();
 			const created = this.database
 				.prepare(`INSERT INTO question
 				(id,scope,title,context,recommended_option,reason,created_at) VALUES (?,?,?,?,?,?,?)
@@ -149,7 +261,7 @@ export class QuestionRepository {
 					input.context ?? null,
 					input.recommendation?.option ?? null,
 					input.recommendation?.reason ?? null,
-					this.now(),
+					createdAt,
 				).changes;
 			if (created) {
 				const insert = this.database.prepare(
@@ -157,6 +269,17 @@ export class QuestionRepository {
 				);
 				for (const [index, option] of input.options.entries()) {
 					insert.run(questionId, index + 1, option.label, option.description ?? null);
+				}
+				if (input.autoValidation && this.autoValidationEnabled(scope) && eligibleAutoValidation(input)) {
+					this.database
+						.prepare(`INSERT INTO question_auto_validation(question_id,due_at,category,reason)
+						VALUES (?,?,?,?)`)
+						.run(
+							questionId,
+							createdAt + questionAutoDelayMs,
+							input.autoValidation.category,
+							input.autoValidation.reason,
+						);
 				}
 			}
 			const saved = this.get(scope, questionId);
@@ -270,18 +393,38 @@ export class QuestionRepository {
 
 	/** Replaces the receipt on a new human turn. No chat text is persisted here. */
 	observeChatPrompt(scope: string, turnId?: string, prompt?: string): boolean {
-		if (turnId && prompt?.trim() && prompt.length <= CHAT_ANSWER_PROMPT_LIMIT) {
-			const stored = this.database
-				.prepare(`INSERT INTO question_chat_prompt (scope,turn_id,digest)
+		const startedAt = this.now();
+		return this.write(() => {
+			if (turnId && prompt?.trim() && prompt.length <= CHAT_ANSWER_PROMPT_LIMIT) {
+				const stored = this.database
+					.prepare(`INSERT INTO question_chat_prompt (scope,turn_id,digest)
 				SELECT ?,?,? WHERE EXISTS (
 					SELECT 1 FROM managed_question WHERE scope=? AND archived=0 AND status='pending'
 				)
 				ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,digest=excluded.digest`)
-				.run(scope, turnId, digest(prompt), scope);
-			if (stored.changes === 1) return true;
-		}
-		this.database.prepare("DELETE FROM question_chat_prompt WHERE scope=?").run(scope);
-		return false;
+					.run(scope, turnId, digest(prompt), scope);
+				if (stored.changes === 1) {
+					this.database
+						.prepare(`INSERT INTO question_auto_validation_hold(scope,turn_id,started_at)
+						SELECT ?,?,? WHERE EXISTS (
+							SELECT 1 FROM scheduled_question_validation WHERE scope=? AND due_at>?
+						)
+						ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,started_at=excluded.started_at
+						WHERE turn_id<>excluded.turn_id`)
+						.run(scope, turnId, startedAt, scope, startedAt);
+					return true;
+				}
+			}
+			this.database.prepare("DELETE FROM question_chat_prompt WHERE scope=?").run(scope);
+			this.finishAutoValidationHold(scope);
+			return false;
+		});
+	}
+
+	finishAutoValidationHold(scope: string, turnId?: string): void {
+		this.database
+			.prepare("DELETE FROM question_auto_validation_hold WHERE scope=? AND (? IS NULL OR turn_id=?)")
+			.run(scope, turnId ?? null, turnId ?? null);
 	}
 
 	/** Saves a verbatim reply only when the hook observed the matching user prompt. */
@@ -526,9 +669,11 @@ export class QuestionRepository {
 	}
 
 	private eventAt(position: number): QuestionEvent {
-		return this.database
-			.prepare(`SELECT ${eventColumns} FROM question_event WHERE position=?`)
-			.get(position) as unknown as QuestionEvent;
+		return questionEvent(
+			this.database
+				.prepare(`SELECT ${eventColumns} FROM question_event e WHERE position=?`)
+				.get(position) as unknown as EventRow,
+		);
 	}
 
 	private matches(
