@@ -12,13 +12,7 @@ export const BOARD_PANEL_VIEW_SCHEMA = `CREATE TABLE IF NOT EXISTS board_panel_v
   scroll_top INTEGER NOT NULL CHECK(scroll_top BETWEEN 0 AND 9007199254740991)
 ) STRICT;`;
 
-export const SCHEMA = `
-CREATE TABLE IF NOT EXISTS board (
-  thread_id TEXT NOT NULL PRIMARY KEY CHECK(length(CAST(thread_id AS BLOB)) BETWEEN 1 AND 256),
-  scope TEXT NOT NULL UNIQUE CHECK(length(scope)=36)
-) STRICT;
-${BOARD_PANEL_VIEW_SCHEMA}
-CREATE TABLE IF NOT EXISTS board_note (
+export const BOARD_NOTES_SCHEMA = `CREATE TABLE IF NOT EXISTS board_note (
   scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
   revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
   body TEXT NOT NULL CHECK(length(CAST(body AS BLOB)) <= ${MAX_BOARD_NOTE_BYTES})
@@ -33,7 +27,15 @@ CREATE TRIGGER IF NOT EXISTS board_note_keep_previous
 BEFORE UPDATE OF body ON board_note WHEN NEW.revision > OLD.revision
 BEGIN
   INSERT INTO board_note_history(scope,revision,body) VALUES(OLD.scope,OLD.revision,OLD.body);
-END;
+END;`;
+
+export const SCHEMA = `
+CREATE TABLE IF NOT EXISTS board (
+  thread_id TEXT NOT NULL PRIMARY KEY CHECK(length(CAST(thread_id AS BLOB)) BETWEEN 1 AND 256),
+  scope TEXT NOT NULL UNIQUE CHECK(length(scope)=36)
+) STRICT;
+${BOARD_PANEL_VIEW_SCHEMA}
+${BOARD_NOTES_SCHEMA}
 CREATE TABLE IF NOT EXISTS quick_action (
   id TEXT PRIMARY KEY CHECK(length(id)=36),
   revision INTEGER NOT NULL CHECK(revision>=1),

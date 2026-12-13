@@ -3,7 +3,14 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { z } from "zod";
-import { boardNote, commentBody, type Reformulation, reformulation, taskInput } from "./contract.ts";
+import {
+	boardNote,
+	byteLength,
+	commentBody,
+	type Reformulation,
+	reformulation,
+	taskInput,
+} from "./contract.ts";
 import { keepsMarkdownCode, keepsMarkdownLinks } from "./markdown-view.ts";
 import {
 	type QuickAction,
@@ -222,6 +229,8 @@ export function scheduleNoteFormat(
 	body: string,
 	save: (formatted: string) => void,
 ): void {
+	// Formatting replaces the whole note. Keep long drafts verbatim within the formatter's output budget.
+	if (byteLength(body) > 32 * 1024) return;
 	schedule(
 		reformulationKey(scope, revision),
 		async () => {

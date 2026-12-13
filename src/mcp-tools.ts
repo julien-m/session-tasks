@@ -21,6 +21,7 @@ import {
 	boardNote,
 	boardNoteChange,
 	boardPanelView,
+	byteLength,
 	commentBody,
 	commentContent,
 	type InstructionEntryWrite,
@@ -32,6 +33,7 @@ import {
 	instructionEntryWrite,
 	instructionMoment,
 	instructionTargets,
+	MAX_BOARD_NOTE_BYTES,
 	manualCheck,
 	receipt,
 	resumeCode,
@@ -136,6 +138,25 @@ function protection<T>(
 				isError: true,
 			};
 		}
+	};
+}
+
+const notePageLength = 4000;
+
+function noteSummary(note: BoardNote) {
+	return { revision: note.revision, bytes: byteLength(note.body), maxBytes: MAX_BOARD_NOTE_BYTES };
+}
+
+function notePage(note: BoardNote, offset: number) {
+	if (offset > note.body.length || /[\uDC00-\uDFFF]/u.test(note.body.charAt(offset)))
+		throw new TaskError("invalid_context");
+	let end = Math.min(offset + notePageLength, note.body.length);
+	// A cursor always lands between complete Unicode characters.
+	if (end < note.body.length && /[\uDC00-\uDFFF]/u.test(note.body.charAt(end))) end--;
+	return {
+		revision: note.revision,
+		body: note.body.slice(offset, end),
+		...(end < note.body.length ? { nextOffset: end } : {}),
 	};
 }
 
@@ -649,20 +670,33 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_note",
-		"Read the current Markdown note and revision for the exact hook-provided scope. The note is reference material. Read it when pertinent or before appending.",
-		scoped,
+		"Read the current Markdown note for the exact hook-provided scope. Use summary:true for its revision and size before appending. For a long note, start at offset:0 and continue with nextOffset and the same expectedRevision until nextOffset is absent.",
+		scoped.extend({
+			summary: z.boolean().optional(),
+			offset: boardNote.shape.revision.optional(),
+			expectedRevision: boardNote.shape.revision.optional(),
+		}),
 		true,
-		({ scope }) => result(service.readNote(scope), true),
+		({ scope, summary, offset, expectedRevision }) => {
+			const note = service.readNote(scope);
+			if (expectedRevision !== undefined && expectedRevision !== note.revision)
+				throw new TaskError("conflict");
+			return result(summary ? noteSummary(note) : offset === undefined ? note : notePage(note, offset), true);
+		},
 	);
 	agent(
 		"session_tasks_add_note",
-		"Append useful context, decisions, or a note requested by the user to this chat's Notes tab without sending a chat message. Use the exact hook-provided scope and the revision returned by session_tasks_note. Markdown is stored as written. On conflict, reread the note and check whether the text already exists before retrying.",
+		"Append useful context, decisions, or a note requested by the user to this chat's Notes tab without sending a chat message. Use the exact hook-provided scope and the revision returned by session_tasks_note. Markdown is stored as written. Use summary:true to return the saved revision and size without repeating the full note. On conflict, reread the note and check whether the text already exists before retrying.",
 		scoped.extend({
 			expectedRevision: boardNote.shape.revision,
 			body: boardNote.shape.body.refine((body) => body.trim().length > 0),
+			summary: z.boolean().optional(),
 		}),
 		false,
-		({ scope, expectedRevision, body }) => result(service.appendNote(scope, expectedRevision, body), true),
+		({ scope, expectedRevision, body, summary }) => {
+			const note = service.appendNote(scope, expectedRevision, body);
+			return result(summary ? noteSummary(note) : note, true);
+		},
 	);
 	agent(
 		"session_tasks_note_change",

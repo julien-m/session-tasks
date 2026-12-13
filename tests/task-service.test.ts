@@ -9,6 +9,7 @@ import { localCodexProjects } from "../src/codex-projects.ts";
 import {
 	boardPanelView,
 	instructionEntryWrite,
+	MAX_BOARD_NOTE_BYTES,
 	MAX_INSTRUCTION_TARGETS,
 	resumeCodePrefix,
 	taskInput,
@@ -83,7 +84,9 @@ test("preserves legacy panel preferences, persists Notes by chat and leaves the 
 	expect(service.saveNote(scope, { revision: 0, body })).toEqual(saved);
 	expect(() => service.saveNote(scope, { revision: 0, body: "Stale draft" })).toThrow("conflict");
 	expect(() => service.saveNote(scope, { revision: 1, body: "unpaired-\ud800" })).toThrow("invalid_context");
-	expect(() => service.saveNote(scope, { revision: 1, body: "é".repeat(32768) })).toThrow("invalid_context");
+	expect(() => service.saveNote(scope, { revision: 1, body: "é".repeat(MAX_BOARD_NOTE_BYTES) })).toThrow(
+		"note_too_large",
+	);
 	expect(service.readNote(other)).toEqual({ revision: 0, body: "" });
 	expect(service.list(scope).tasks).toEqual([]);
 	expect(service.pendingNotifications(scope)).toEqual({});
@@ -99,6 +102,44 @@ test("preserves legacy panel preferences, persists Notes by chat and leaves the 
 	expect(reopened.readPanelView(scope)).toEqual({ ...view, tab: 3 });
 });
 
+test("migrates the Notes size limit without rewriting existing text or losing revisions", () => {
+	const folder = mkdtempSync(join(tmpdir(), "session-tasks-note-capacity-"));
+	resources.push(() => rmSync(folder, { recursive: true, force: true }));
+	const path = join(folder, "tasks.sqlite3");
+	const scope = randomUUID();
+	const thread = randomUUID();
+	const historical = "Historique à conserver";
+	const current = "Note en cours. ".repeat(2177);
+	const legacy = new DatabaseSync(path);
+	try {
+		legacy.exec(SCHEMA.replaceAll(`<= ${MAX_BOARD_NOTE_BYTES}`, "<= 32768"));
+		legacy.exec("PRAGMA user_version=2");
+		legacy.prepare("INSERT INTO board VALUES (?,?)").run(thread, scope);
+		legacy.prepare("INSERT INTO board_note VALUES (?,?,?)").run(scope, 2, current);
+		legacy.prepare("INSERT INTO board_note_history VALUES (?,?,?)").run(scope, 1, historical);
+	} finally {
+		legacy.close();
+	}
+
+	const { database, service } = harness(path);
+	expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(3);
+	expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+	expect(service.readNoteRevision(scope, 1)).toEqual({ revision: 1, body: historical });
+	expect(service.readNote(scope)).toEqual({ revision: 2, body: current });
+	const large = "é".repeat(MAX_BOARD_NOTE_BYTES / 2);
+	expect(service.saveNote(scope, { revision: 2, body: large })).toEqual({ revision: 3, body: large });
+	expect(service.readNoteRevision(scope, 2)).toEqual({ revision: 2, body: current });
+	expect(() => service.appendNote(scope, 3, "a")).toThrow("note_too_large");
+	expect(() =>
+		database.prepare("UPDATE board_note SET body=? WHERE scope=?").run(`${large}a`, scope),
+	).toThrow();
+	const reopened = harness(path).service;
+	expect(reopened.readNote(scope)).toEqual({ revision: 3, body: large });
+	expect(
+		reopened.listNoteRevisions(scope, Number.MAX_SAFE_INTEGER).items.map(({ revision }) => revision),
+	).toEqual([2, 1]);
+});
+
 test("appends exact agent notes and protects newer edits and deletion from a late reformulation", () => {
 	const { service, scope } = harness();
 	const first = service.writeNote(scope, { revision: 0, body: "idée brute" });
@@ -108,7 +149,9 @@ test("appends exact agent notes and protects newer edits and deletion from a lat
 	const appended = service.appendNote(scope, first.note.revision, exact);
 	expect(appended.body).toBe(`${first.note.body}\n\n${exact}`);
 	expect(() => service.appendNote(scope, first.note.revision, exact)).toThrow("conflict");
-	expect(() => service.appendNote(scope, appended.revision, "é".repeat(16384))).toThrow("invalid_context");
+	expect(() => service.appendNote(scope, appended.revision, "é".repeat(MAX_BOARD_NOTE_BYTES / 2))).toThrow(
+		"note_too_large",
+	);
 	service.applyNoteFormat(scope, first.note, "Idée brute");
 	expect(service.readNote(scope)).toEqual(appended);
 	const rewritten = service.saveNote(scope, { revision: appended.revision, body: "nouvelle note" });

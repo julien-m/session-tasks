@@ -287,7 +287,7 @@ test("keeps decisions, pending follow-ups and answers on the question across pro
 		});
 		expect(custom.decision).toMatchObject({ body: "Repousser la pagination.", option: null });
 		expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-		expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(2);
+		expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(3);
 	} finally {
 		agentDb.close();
 		db.close();
@@ -466,7 +466,7 @@ test("persists one valid question filter per chat without changing the existing 
 		expect(() =>
 			db.prepare("UPDATE question_panel_view SET filter=? WHERE scope=?").run("unknown", scope),
 		).toThrow();
-		expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(2);
+		expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(3);
 	} finally {
 		reopened.close();
 		db.close();

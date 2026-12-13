@@ -52,7 +52,7 @@ Say “Choose A for every pending question” to explicitly validate the entire 
 
 From the chat, you can ask to replace or remove a specific passage in **Notes**, clear the whole note, or restore a saved revision. Ask to edit, cancel or restore a task by its identity. Cancelling a task or archiving a question removes it from active views and retains its history.
 
-The **Notes** tab keeps one editable Markdown note per chat. Click the note or the pencil to edit it. User edits are saved immediately and polished with Codex in the background. If polishing fails, the saved text stays available. Codex can also append useful context directly, and its wording is stored as written. Notes do not wake the chat or post a message. The trash icon opens a deletion confirmation. The task icon opens the ordinary task editor with the note, or with the selection in edit mode. The task is created when you save that form.
+The **Notes** tab keeps one editable Markdown note of up to 500 KiB per chat, with its previous revisions. Click the note or the pencil to edit it. User edits are saved immediately. Codex polishes notes up to 32 KiB in the background. Larger notes are saved verbatim. If polishing fails, the saved text stays available. Codex can also append useful context directly, and its wording is stored as written. Notes do not wake the chat or post a message. The trash icon opens a deletion confirmation. The task icon opens the ordinary task editor with the note, or with the selection in edit mode. The task is created when you save that form.
 
 ## Install from the source checkout
 

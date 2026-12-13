@@ -11,6 +11,7 @@ import {
 	type BoardNote,
 	type BoardNoteChange,
 	boardNote,
+	byteLength,
 	commentBody,
 	commentContent,
 	type InstructionCadenceEdit,
@@ -25,6 +26,7 @@ import {
 	instructionEntryEdit,
 	instructionEntryWrite,
 	instructionTargets,
+	MAX_BOARD_NOTE_BYTES,
 	MAX_FILE_BYTES,
 	MAX_UPLOAD_BYTES,
 	manualCheck,
@@ -135,6 +137,7 @@ export class TaskService {
 	}
 
 	writeNote(scope: string, note: BoardNote): ReturnType<TaskRepository["saveNote"]> {
+		if (byteLength(note.body) > MAX_BOARD_NOTE_BYTES) throw new TaskError("note_too_large");
 		const checked = boardNote.safeParse(note);
 		if (!checked.success) throw new TaskError("invalid_context");
 		return this.store.saveNote(scope, checked.data);

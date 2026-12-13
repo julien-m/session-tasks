@@ -46,7 +46,7 @@ export const boardPanelView = z
 			new Set(filters).size === filters.length && (!filters.includes("cancelled") || filters.length === 1),
 	);
 export type BoardPanelView = z.output<typeof boardPanelView>;
-export const MAX_BOARD_NOTE_BYTES = 32768;
+export const MAX_BOARD_NOTE_BYTES = 500 * 1024;
 export const boardNote = z
 	.object({
 		revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
@@ -322,6 +322,7 @@ export class TaskError extends Error {
 			| "conflict"
 			| "invalid_state"
 			| "invalid_attachment"
+			| "note_too_large"
 			| "invalid_scope"
 			| "verification_required",
 	) {

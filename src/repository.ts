@@ -46,7 +46,7 @@ import {
 	migrateQuestionCancellations,
 	QUESTION_SCHEMA,
 } from "./questions-schema.ts";
-import { BOARD_PANEL_VIEW_SCHEMA, MAX_STOP_PASSES, SCHEMA } from "./schema.ts";
+import { BOARD_NOTES_SCHEMA, BOARD_PANEL_VIEW_SCHEMA, MAX_STOP_PASSES, SCHEMA } from "./schema.ts";
 
 const storedManualCheck = z.object({ userCheck: manualCheck }).strict();
 
@@ -277,6 +277,31 @@ export function openDatabase(path: string): DatabaseSync {
 					INSERT INTO board_panel_view SELECT * FROM board_panel_view_previous;
 					DROP TABLE board_panel_view_previous;
 					PRAGMA user_version=2;
+				`);
+			}
+			database.exec("COMMIT");
+		} catch (error) {
+			database.exec("ROLLBACK");
+			database.close();
+			throw error;
+		}
+	}
+	if (schemaVersion() < 3) {
+		database.exec("BEGIN IMMEDIATE");
+		try {
+			if (schemaVersion() < 3) {
+				database.exec(`
+					DROP TRIGGER board_note_keep_previous;
+					ALTER TABLE board_note RENAME TO board_note_previous;
+					ALTER TABLE board_note_history RENAME TO board_note_history_previous;
+					${BOARD_NOTES_SCHEMA}
+					INSERT INTO board_note(scope,revision,body)
+						SELECT scope,revision,body FROM board_note_previous;
+					INSERT INTO board_note_history(scope,revision,body)
+						SELECT scope,revision,body FROM board_note_history_previous;
+					DROP TABLE board_note_previous;
+					DROP TABLE board_note_history_previous;
+					PRAGMA user_version=3;
 				`);
 			}
 			database.exec("COMMIT");
