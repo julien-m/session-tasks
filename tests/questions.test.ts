@@ -285,7 +285,7 @@ test("records an explicit chat answer on the identified question with a current 
 			hook_event_name: "UserPromptSubmit",
 			session_id: session,
 			turn_id: turn,
-			prompt,
+			prompt: `${prompt}\n`,
 		});
 		expect(JSON.stringify(context)).toContain("Before asking any question that expects the user to answer");
 		expect(JSON.stringify(context)).toContain("write one short narrative paragraph");
@@ -464,7 +464,7 @@ test("validates an exact chat batch atomically and names missing choices without
 				hook_event_name: "UserPromptSubmit",
 				session_id: session,
 				turn_id: turnId,
-				prompt,
+				prompt: `${prompt}\n`,
 			});
 		expect(JSON.stringify(nextTurn())).toContain("session_tasks_question_answer_batch");
 		const input = {

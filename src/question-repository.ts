@@ -395,14 +395,16 @@ export class QuestionRepository {
 	observeChatPrompt(scope: string, turnId?: string, prompt?: string): boolean {
 		const startedAt = this.now();
 		return this.write(() => {
-			if (turnId && prompt?.trim() && prompt.length <= CHAT_ANSWER_PROMPT_LIMIT) {
+			// Chat clients may omit surrounding whitespace when copying the current prompt into a tool call.
+			const normalizedPrompt = prompt?.trim();
+			if (turnId && normalizedPrompt && prompt && prompt.length <= CHAT_ANSWER_PROMPT_LIMIT) {
 				const stored = this.database
 					.prepare(`INSERT INTO question_chat_prompt (scope,turn_id,digest)
 				SELECT ?,?,? WHERE EXISTS (
 					SELECT 1 FROM managed_question WHERE scope=? AND archived=0 AND status='pending'
 				)
 				ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,digest=excluded.digest`)
-					.run(scope, turnId, digest(prompt), scope);
+					.run(scope, turnId, digest(normalizedPrompt), scope);
 				if (stored.changes === 1) {
 					this.database
 						.prepare(`INSERT INTO question_auto_validation_hold(scope,turn_id,started_at)
@@ -448,8 +450,12 @@ export class QuestionRepository {
 		const receipt = this.database
 			.prepare("SELECT digest FROM question_chat_prompt WHERE scope=? AND turn_id=?")
 			.get(scope, input.turnId);
-		if (receipt?.digest !== digest(input.prompt) || !input.prompt.includes(input.quote))
-			throw new TaskError("invalid_context");
+		const prompt = input.prompt.trim();
+		// An update can leave one in-flight receipt with the pre-normalization digest.
+		const matches =
+			receipt?.digest === digest(prompt) ||
+			(prompt !== input.prompt && receipt?.digest === digest(input.prompt));
+		if (!matches || !prompt.includes(input.quote)) throw new TaskError("invalid_context");
 	}
 
 	/** Validates the exact current batch or reports the exceptions before making any change. */
