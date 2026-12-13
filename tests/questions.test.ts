@@ -37,7 +37,19 @@ test("automatically selects only eligible recommendations in the opted-in chat a
 		});
 		const existing = questionStore.add(scope, randomUUID(), input);
 		expect(existing.autoValidationDueAt).toBeUndefined();
+		const legacy = questionStore.add(scope, randomUUID(), {
+			...input,
+			title: "Quel libellé pour la liste de démonstration ?",
+			options: input.options.map((option) => ({
+				...option,
+				description: "Seul le libellé de la liste de démonstration change.",
+			})),
+		});
+		// In the prior schema these cards existed before eligibility could be saved while disabled.
+		db.prepare("DELETE FROM question_auto_candidate WHERE question_id=?").run(legacy.id);
 		questionStore.setAutoValidation(scope, true);
+		expect(questionStore.get(scope, existing.id).autoValidationDueAt).toBe(now + questionAutoDelayMs);
+		expect(questionStore.get(scope, legacy.id).autoValidationDueAt).toBe(now + questionAutoDelayMs);
 		questionStore.savePanelFilter(scope, "automatic");
 		expect(questionStore.readPanelFilter(scope)).toBe("automatic");
 		expect(questionStore.readPanelFilter(other)).toBe("all");
@@ -90,12 +102,12 @@ test("automatically selects only eligible recommendations in the opted-in chat a
 			autoValidationReason: autoValidation?.reason,
 		});
 		expect(questionStore.list(scope, "automatic", Number.MAX_SAFE_INTEGER).items.map(({ id }) => id)).toEqual(
-			[scheduled.id],
+			[scheduled.id, legacy.id, existing.id],
 		);
 		expect(questionStore.list(scope, "manual", Number.MAX_SAFE_INTEGER).items.map(({ id }) => id)).toEqual([
 			overridden.id,
 		]);
-		for (const { id } of [existing, sensitive, misclassified, discussed, deferred, edited]) {
+		for (const { id } of [sensitive, misclassified, discussed, deferred, edited]) {
 			expect(questionStore.get(scope, id)).toMatchObject({ status: "pending", decision: null });
 		}
 		expect(questionStore.get(other, otherQuestion.id).status).toBe("pending");
@@ -111,10 +123,15 @@ test("automatically selects only eligible recommendations in the opted-in chat a
 		expect(questionStore.get(scope, scheduled.id).decision?.automatic).toBeUndefined();
 		const disabled = questionStore.add(scope, randomUUID(), input);
 		questionStore.setAutoValidation(scope, false);
-		questionStore.setAutoValidation(scope, true);
 		now += questionAutoDelayMs;
 		questionStore.settleDueAutoValidations();
 		expect(questionStore.get(scope, disabled.id)).toMatchObject({ status: "pending", decision: null });
+		questionStore.setAutoValidation(scope, true);
+		expect(questionStore.get(scope, disabled.id).autoValidationDueAt).toBe(now + questionAutoDelayMs);
+		expect(questionStore.get(scope, deferred.id).autoValidationDueAt).toBeUndefined();
+		now += questionAutoDelayMs;
+		questionStore.settleDueAutoValidations();
+		expect(questionStore.get(scope, disabled.id)).toMatchObject({ status: "validated", automatic: true });
 		const nearDeadline = questionStore.add(scope, randomUUID(), input);
 		const unanswered = questionStore.add(scope, randomUUID(), input);
 		const turnId = randomUUID();

@@ -108,6 +108,12 @@ CREATE TABLE IF NOT EXISTS question_auto_settings (
   enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
   auto_filter INTEGER NOT NULL DEFAULT 0 CHECK(auto_filter IN (0,1))
 ) STRICT;
+CREATE TABLE IF NOT EXISTS question_auto_candidate (
+  question_id TEXT NOT NULL PRIMARY KEY REFERENCES question(id) ON DELETE CASCADE,
+  category TEXT CHECK(category IN ('label','wording','visual_order')),
+  reason TEXT CHECK(length(reason) BETWEEN 1 AND 500 AND instr(reason,char(0))=0),
+  CHECK((category IS NULL) = (reason IS NULL))
+) STRICT;
 CREATE TABLE IF NOT EXISTS question_auto_validation (
   question_id TEXT NOT NULL PRIMARY KEY REFERENCES question(id) ON DELETE CASCADE,
   due_at INTEGER NOT NULL CHECK(due_at BETWEEN 0 AND 9007199254740991),

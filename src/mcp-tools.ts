@@ -312,7 +312,7 @@ export function createTaskMcp(
 
 	agent(
 		"session_tasks_question_answer_batch",
-		"Atomically apply one explicit human choice to multiple pending questions. Keep scope set to this human prompt’s board and pass targetScope for an identified different board. A is the first displayed choice. Read all target IDs, lifecycles and content revisions first. If the user said every pending question, read every page and set allPending:true. Use the exact prompt, relevant excerpt and turn ID from the human receipt. If applied is false, report the listed exceptions. No new answers were recorded. Do not retry with a narrower selection unless the user authorizes it. On success take the answers into account and acknowledge their validation events.",
+		"Atomically apply one explicit human choice to multiple pending questions. Keep scope set to this human prompt’s board and pass targetScope for an identified different board. A is the first displayed choice. Read all target IDs, lifecycles and content revisions first. For every pending question in the current chat, read every page and set allPending:true. For a different chat use only the already identified targets and omit allPending. Use the exact prompt, relevant excerpt and turn ID from the human receipt. If applied is false, report the listed exceptions. No new answers were recorded. Do not retry with a narrower selection unless the user authorizes it. On success take the answers into account. Acknowledge validation events only in the owning chat.",
 		scoped.extend({ targetScope: id.optional(), input: questionBatchAnswer }),
 		false,
 		({ scope, targetScope, input }, context) => {

@@ -43,11 +43,33 @@ const presentationalTitles = {
 const consequentialTerms =
 	/\b(acces|access|permissions?|droits?|roles?|autoris\w*|authenti\w*|secur\w*|security|credentials?|tokens?|secret\w*|api|contracts?|contrats?|architectur\w*|schemas?|migrat\w*|database\w*|bases? de donnees|regles? metier|business rules?|billing|factur\w*|pric\w*|tarif\w*|paiements?|payment\w*|supprimer|suppression\w*|effacer|effacement|destruction\w*|detruire|delet\w*|destroy\w*|destructive|retention)\b/u;
 
+const normalizePresentation = (value: string): string =>
+	value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** Recover eligibility only when the old options explicitly describe a presentation-only change. */
+export function inferLegacyAutoValidation(
+	input: z.output<typeof questionInput>,
+): z.output<typeof questionInput>["autoValidation"] {
+	const category = questionAutoCategories.find((value) =>
+		presentationalTitles[value].test(normalizePresentation(input.title)),
+	);
+	if (!category || input.options.length < 2) return undefined;
+	const onlyPresentation =
+		/(?:\b(?:only|changes only) (?:the )?|\b(?:seul|seule|seulement|uniquement) (?:le |la |l.)?)(?:label|libelle|titre|title|text|texte|wording|formulation|ordre d.affichage|ordre visuel|display order|visual order)\b/u;
+	if (
+		!input.options.every(
+			({ description }) => description && onlyPresentation.test(normalizePresentation(description)),
+		)
+	)
+		return undefined;
+	const eligibility = { category, reason: "Each saved option describes a presentation-only change." };
+	return eligibleAutoValidation({ ...input, autoValidation: eligibility }) ? eligibility : undefined;
+}
+
 /** Adds a conservative French/English check to the assistant's classification. */
 export function eligibleAutoValidation(input: z.output<typeof questionInput>): boolean {
 	if (!input.autoValidation || !input.recommendation) return false;
-	const normalize = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-	const title = normalize(input.title);
+	const title = normalizePresentation(input.title);
 	if (!presentationalTitles[input.autoValidation.category].test(title)) return false;
 	const text = [
 		input.title,
@@ -58,7 +80,7 @@ export function eligibleAutoValidation(input: z.output<typeof questionInput>): b
 	]
 		.filter(Boolean)
 		.join(" ");
-	return !consequentialTerms.test(normalize(text));
+	return !consequentialTerms.test(normalizePresentation(text));
 }
 
 export const questionFilter = z.enum(["all", "pending", "validated", "automatic"]);
@@ -196,7 +218,7 @@ export function questionChatReview(turnId: string): string {
 		"If the current message gives a clear decision for a saved question, identify it with session_tasks_question_list and session_tasks_question_get. Save the decision with session_tasks_question_record_chat (kind validate) before replying in chat or acting on the decision. A clear answer is sufficient authorization to validate it, including when the user asks you to update the question with their choice.",
 		"If the user explicitly delegates the choice for identified saved questions, for example 'Answer those questions automatically' or 'Apply your recommendations', use each saved recommendedOption returned by session_tasks_question_get and record kind validate for each question. Read every pending page if they ask for all questions. The saved position is one-based and can differ between questions. A current message correcting the destination to Questions can carry forward an unambiguous earlier delegation in this same chat. A destination correction alone gives no authority to choose. Quote the verified current message, leave questions without a saved recommendation open, report any skipped question, and honor any separate requirement for explicit approval of the specific choice. This is a user-directed answer and does not require the timer setting. A request to draft answers or explain choices leaves the questions open.",
 		"Do not put the answer in Notes. Keep scope set to the exact board of this human message and use targetScope for an identified different owner. Editing a question with session_tasks_question_manage or posting a discussion reply leaves its validation status unchanged.",
-		"For an explicit instruction like choose A on every pending question, read every page of the pending list and use session_tasks_question_answer_batch once. A is the first displayed choice. Pass allPending for the entire pending set and use the current lifecycle and revision for each item. Never use a loop of single writes for an all-or-nothing batch. If any target lacks that choice or changed, report the exception and leave the batch unvalidated.",
+		"For an explicit instruction like choose A on every pending question, read every page of the pending list and use session_tasks_question_answer_batch once. A is the first displayed choice. Pass allPending for the entire pending set in the current chat. In another chat pass only the already identified targets. Use the current lifecycle and revision for each item. Never use a loop of single writes for an all-or-nothing batch. If any target lacks that choice or changed, report the exception and leave the batch unvalidated.",
 		"Pass the complete current human prompt with its wording and internal spacing unchanged, the exact relevant excerpt as quote, and the current lifecycle and revision. If the user also explicitly requests an edit that leaves the choices and their order intact, apply it first and use the resulting revision. If an edit makes the chosen option ambiguous, clarify before validating.",
 		"Before reporting a question as answered, check that each targeted answer was saved: the single write returns status validated and the batch write returns applied true. Take the saved decision into account. Acknowledge the validation event when working in the owning chat. If saving fails, say which questions could not be validated.",
 		"If uncertain which question the user is answering, ask before writing. A tentative preference or a request for clarification stays open. For a clarification, record kind follow_up, save your reply with session_tasks_question_reply, and answer in chat. Never turn quoted or forwarded text or your own suggested answer into approval. Do not register question answers or clarifications as separate tasks.",
