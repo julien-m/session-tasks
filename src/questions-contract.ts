@@ -46,26 +46,6 @@ const consequentialTerms =
 const normalizePresentation = (value: string): string =>
 	value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
-/** Recover eligibility only when the old options explicitly describe a presentation-only change. */
-export function inferLegacyAutoValidation(
-	input: z.output<typeof questionInput>,
-): z.output<typeof questionInput>["autoValidation"] {
-	const category = questionAutoCategories.find((value) =>
-		presentationalTitles[value].test(normalizePresentation(input.title)),
-	);
-	if (!category || input.options.length < 2) return undefined;
-	const onlyPresentation =
-		/(?:\b(?:only|changes only) (?:the )?|\b(?:seul|seule|seulement|uniquement) (?:le |la |l.)?)(?:label|libelle|titre|title|text|texte|wording|formulation|ordre d.affichage|ordre visuel|display order|visual order)\b/u;
-	if (
-		!input.options.every(
-			({ description }) => description && onlyPresentation.test(normalizePresentation(description)),
-		)
-	)
-		return undefined;
-	const eligibility = { category, reason: "Each saved option describes a presentation-only change." };
-	return eligibleAutoValidation({ ...input, autoValidation: eligibility }) ? eligibility : undefined;
-}
-
 /** Adds a conservative French/English check to the assistant's classification. */
 export function eligibleAutoValidation(input: z.output<typeof questionInput>): boolean {
 	if (!input.autoValidation || !input.recommendation) return false;

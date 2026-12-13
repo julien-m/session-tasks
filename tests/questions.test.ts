@@ -49,7 +49,7 @@ test("automatically selects only eligible recommendations in the opted-in chat a
 		db.prepare("DELETE FROM question_auto_candidate WHERE question_id=?").run(legacy.id);
 		questionStore.setAutoValidation(scope, true);
 		expect(questionStore.get(scope, existing.id).autoValidationDueAt).toBe(now + questionAutoDelayMs);
-		expect(questionStore.get(scope, legacy.id).autoValidationDueAt).toBe(now + questionAutoDelayMs);
+		expect(questionStore.get(scope, legacy.id).autoValidationDueAt).toBeUndefined();
 		questionStore.savePanelFilter(scope, "automatic");
 		expect(questionStore.readPanelFilter(scope)).toBe("automatic");
 		expect(questionStore.readPanelFilter(other)).toBe("all");
@@ -102,12 +102,12 @@ test("automatically selects only eligible recommendations in the opted-in chat a
 			autoValidationReason: autoValidation?.reason,
 		});
 		expect(questionStore.list(scope, "automatic", Number.MAX_SAFE_INTEGER).items.map(({ id }) => id)).toEqual(
-			[scheduled.id, legacy.id, existing.id],
+			[scheduled.id, existing.id],
 		);
 		expect(questionStore.list(scope, "manual", Number.MAX_SAFE_INTEGER).items.map(({ id }) => id)).toEqual([
 			overridden.id,
 		]);
-		for (const { id } of [sensitive, misclassified, discussed, deferred, edited]) {
+		for (const { id } of [legacy, sensitive, misclassified, discussed, deferred, edited]) {
 			expect(questionStore.get(scope, id)).toMatchObject({ status: "pending", decision: null });
 		}
 		expect(questionStore.get(other, otherQuestion.id).status).toBe("pending");

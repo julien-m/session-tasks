@@ -6,7 +6,6 @@ import { TaskError } from "./contract.ts";
 import {
 	CHAT_ANSWER_PROMPT_LIMIT,
 	eligibleAutoValidation,
-	inferLegacyAutoValidation,
 	type QuestionDetail,
 	type QuestionEvent,
 	type QuestionFilter,
@@ -151,33 +150,6 @@ export class QuestionRepository {
 	}
 
 	private scheduleExistingQuestions(scope: string, deadline: number): void {
-		const candidates = this.database
-			.prepare(`SELECT q.id FROM managed_question q
-			WHERE q.scope=? AND q.status='pending' AND q.archived=0 AND q.revision=0 AND q.lifecycle=0
-			AND q.recommended_option IS NOT NULL AND NOT EXISTS (
-				SELECT 1 FROM question_event e WHERE e.question_id=q.id AND e.kind='follow_up'
-			)
-			AND NOT EXISTS (SELECT 1 FROM question_auto_candidate c WHERE c.question_id=q.id)
-			AND NOT EXISTS (SELECT 1 FROM question_auto_validation a WHERE a.question_id=q.id)`)
-			.all(scope) as Array<{ id: string }>;
-		for (const { id } of candidates) {
-			const question = this.get(scope, id);
-			this.saveAutoCandidate(
-				id,
-				inferLegacyAutoValidation({
-					title: question.title,
-					context: question.context ?? undefined,
-					options: question.options.map(({ label, description }) => ({
-						label,
-						description: description ?? undefined,
-					})),
-					recommendation:
-						question.recommendedOption && question.reason
-							? { option: question.recommendedOption, reason: question.reason }
-							: undefined,
-				}),
-			);
-		}
 		this.database
 			.prepare(`INSERT OR IGNORE INTO question_auto_validation(question_id,due_at,category,reason)
 			SELECT q.id,?,c.category,c.reason FROM managed_question q
