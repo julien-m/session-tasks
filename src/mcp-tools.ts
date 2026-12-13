@@ -45,6 +45,7 @@ import {
 	verification,
 } from "./contract.ts";
 import { catalog } from "./messages.ts";
+import { clarificationTimeout, clarifyQuestion } from "./question-clarification.ts";
 import {
 	questionAuthoring,
 	questionAutoAuthoring,
@@ -64,6 +65,7 @@ import type { QuickActions } from "./quick-actions.ts";
 import { quickActionBody, quickActionInput } from "./quick-actions-contract.ts";
 import type { TaskService } from "./task-service.ts";
 import {
+	codexClarification,
 	isCommentFormatPending,
 	isInstructionReformulationFailed,
 	isReformulationPending,
@@ -288,6 +290,19 @@ export function createTaskMcp(
 				lifecycle,
 				input,
 				revision,
+			),
+	);
+	panel(
+		"task_panel_question_follow_up",
+		questionEvent.extend({
+			lifecycle: questionPosition,
+			revision: questionPosition.optional(),
+			body: questionText,
+		}),
+		false,
+		({ scope, ...request }, context) =>
+			clarifyQuestion(service.questions, { ...request, scope: instructionScope(scope, context) }, (prompt) =>
+				codexClarification(prompt, clarificationTimeout),
 			),
 	);
 	agent(

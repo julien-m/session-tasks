@@ -1,5 +1,6 @@
 /** Renders the list, discussion and explicit answer form in the existing Session Tasks panel. */
 import type { z } from "zod";
+import type { PanelFollowUpResult } from "./question-repository.ts";
 import {
 	formatQuestionTitle,
 	type QuestionDetail,
@@ -12,7 +13,7 @@ import {
 import { questionsCatalog } from "./questions-messages.ts";
 
 interface QuestionsHost {
-	call: <T>(name: string, args?: Record<string, unknown>) => Promise<T>;
+	call: <T>(name: string, args?: Record<string, unknown>, timeout?: number) => Promise<T>;
 	wake: (title: string) => Promise<void>;
 	count: (pending: number) => void;
 	markdown: (text: string) => HTMLElement;
@@ -460,13 +461,18 @@ export function createQuestionsPanel(host: QuestionsHost) {
 		showFeedback();
 		let restoreFocus = false;
 		try {
-			const saved = await host.call<QuestionDetail>("question_write", {
-				questionId: question.id,
-				lifecycle: question.lifecycle,
-				revision: question.revision,
-				eventId,
-				input,
-			});
+			const isFollowUp = input.kind === "follow_up";
+			const saved = await host.call<PanelFollowUpResult>(
+				isFollowUp ? "question_follow_up" : "question_write",
+				{
+					questionId: question.id,
+					lifecycle: question.lifecycle,
+					revision: question.revision,
+					eventId,
+					...(isFollowUp ? { body: input.body } : { input }),
+				},
+				isFollowUp ? 40_000 : undefined,
+			);
 			if (generation !== origin) return;
 			unconfirmedWrite = undefined;
 			if (input.kind === "validate" || input.kind === "cancel") {
@@ -484,7 +490,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			else answer = "";
 			renderDetail();
 			content.querySelector<HTMLElement>("h2")?.focus();
-			void notify(formatQuestionTitle(saved));
+			if (!isFollowUp || saved.followUpReview) void notify(formatQuestionTitle(saved));
 		} catch {
 			if (generation === origin) {
 				showFeedback(t.saveError);

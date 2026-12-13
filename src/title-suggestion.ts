@@ -377,8 +377,17 @@ export async function suggestQuickAction(
 	}
 }
 
-function codexAnswer(prompt: string, timeout: number): Promise<string | null> {
-	const binary = process.env.SESSION_TASKS_CODEX_CLI ?? (existsSync(desktopCli) ? desktopCli : "codex");
+export function codexClarification(prompt: string, timeout: number): Promise<string | null> {
+	const installedCli = ["/opt/homebrew/bin/codex", "/usr/local/bin/codex", desktopCli].find(existsSync);
+	return codexAnswer(prompt, timeout, installedCli ?? "codex");
+}
+
+function codexAnswer(
+	prompt: string,
+	timeout: number,
+	fallback = existsSync(desktopCli) ? desktopCli : "codex",
+): Promise<string | null> {
+	const binary = process.env.SESSION_TASKS_CODEX_CLI ?? fallback;
 	return new Promise<string | null>((resolve) => {
 		const child = execFile(
 			binary,

@@ -67,6 +67,17 @@ function questionEvent({ automatic, ...row }: EventRow): QuestionEvent {
 type Input = z.output<typeof questionInput>;
 type Mutation = z.output<typeof questionMutation>;
 
+export interface PanelFollowUp {
+	scope: string;
+	questionId: string;
+	eventId: string;
+	lifecycle: number;
+	revision?: number | undefined;
+	body: string;
+}
+
+export type PanelFollowUpResult = QuestionDetail & { followUpReview?: true };
+
 function digest(text: string): string {
 	return createHash("sha256").update(text).digest("hex");
 }
@@ -637,6 +648,36 @@ export class QuestionRepository {
 		revision?: number,
 	): QuestionDetail {
 		return this.write(() => this.recordUserEvent(scope, questionId, eventId, lifecycle, input, revision));
+	}
+
+	readPanelFollowUp({ scope, questionId, eventId, body }: PanelFollowUp): PanelFollowUpResult | undefined {
+		const question = this.get(scope, questionId);
+		if (!this.matches(questionId, eventId, "follow_up", body, null, null)) return undefined;
+		const unread = this.database
+			.prepare("SELECT 1 FROM question_event WHERE id=? AND read_at IS NULL")
+			.get(eventId);
+		return unread ? { ...question, followUpReview: true } : question;
+	}
+
+	savePanelFollowUp(request: PanelFollowUp, reply?: string): PanelFollowUpResult {
+		return this.write(() => {
+			const existing = this.readPanelFollowUp(request);
+			if (existing) return existing;
+			const { scope, questionId, eventId, lifecycle, body, revision } = request;
+			const question = this.recordUserEvent(
+				scope,
+				questionId,
+				eventId,
+				lifecycle,
+				{ kind: "follow_up", body },
+				revision,
+			);
+			if (reply === undefined) return { ...question, followUpReview: true };
+			const replyId = sourceEventId(["panel_clarification", questionId, eventId]);
+			this.insertEvent(questionId, question.revision ?? 0, replyId, "reply", reply, null, eventId);
+			this.markRead(questionId, eventId);
+			return this.get(scope, questionId);
+		});
 	}
 
 	private recordUserEvent(

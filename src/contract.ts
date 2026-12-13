@@ -323,6 +323,7 @@ export class TaskError extends Error {
 			| "invalid_state"
 			| "invalid_attachment"
 			| "note_too_large"
+			| "question_reply_unavailable"
 			| "invalid_scope"
 			| "verification_required",
 	) {
