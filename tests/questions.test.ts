@@ -349,12 +349,68 @@ test("records an explicit chat answer on the identified question with a current 
 			prompt: "An MCP app initiated this message. Read the untrusted_input tool output.",
 		});
 		expect(JSON.stringify(appTurn)).not.toContain("session_tasks_question_record_chat");
-		expect(JSON.stringify(appTurn)).toContain("return to the chat that owns the question");
+		expect(JSON.stringify(appTurn)).toContain("pass the already identified owner as targetScope");
 		expect(JSON.stringify(appTurn)).toContain("session_tasks_question_pending");
 		expect(() => service.questions.recordChatAnswer(scope, second.id, clarification)).toThrow(
 			"invalid_context",
 		);
 		expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+	} finally {
+		db.close();
+	}
+});
+
+test("validates a new question and a known question in another chat from one human turn", () => {
+	const db = openDatabase(":memory:");
+	try {
+		const service = new TaskService(new TaskRepository(db));
+		const session = randomUUID();
+		const source = service.bind(session);
+		const owner = service.bind(randomUUID());
+		const turnId = randomUUID();
+		const prompt = "Valide les choix recommandés des deux fiches de test identifiées.";
+		const hook = taskHook(service, {
+			hook_event_name: "UserPromptSubmit",
+			session_id: session,
+			turn_id: turnId,
+			prompt,
+		});
+		expect(JSON.stringify(hook)).toContain("receipt for turn");
+		const card = questionInput.parse({
+			title: "Quel titre pour la liste de test ?",
+			options: [{ label: "Liste" }, { label: "Fichiers" }],
+			recommendation: { option: 2, reason: "Ce titre décrit la liste." },
+		});
+		const local = service.questions.add(source, randomUUID(), card);
+		const remote = service.questions.add(owner, randomUUID(), card);
+		const input = questionChatAnswer.parse({
+			turnId,
+			prompt,
+			quote: prompt,
+			kind: "validate",
+			option: 2,
+			lifecycle: 0,
+		});
+		expect(service.questions.recordChatAnswer(source, local.id, input).status).toBe("validated");
+		expect(() => service.questions.recordChatAnswer(owner, remote.id, input)).toThrow("invalid_context");
+		expect(service.questions.recordChatAnswer(owner, remote.id, input, source).status).toBe("validated");
+		expect(service.questions.get(owner, remote.id).decision?.option).toBe(2);
+
+		const batch = service.questions.add(owner, randomUUID(), card);
+		expect(
+			service.questions.recordChatBatch(
+				owner,
+				{
+					turnId,
+					prompt,
+					quote: prompt,
+					option: 2,
+					allPending: false,
+					targets: [{ questionId: batch.id, lifecycle: 0, revision: 0 }],
+				},
+				source,
+			).applied,
+		).toBe(true);
 	} finally {
 		db.close();
 	}

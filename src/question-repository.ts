@@ -398,24 +398,19 @@ export class QuestionRepository {
 			// Chat clients may omit surrounding whitespace when copying the current prompt into a tool call.
 			const normalizedPrompt = prompt?.trim();
 			if (turnId && normalizedPrompt && prompt && prompt.length <= CHAT_ANSWER_PROMPT_LIMIT) {
-				const stored = this.database
-					.prepare(`INSERT INTO question_chat_prompt (scope,turn_id,digest)
-				SELECT ?,?,? WHERE EXISTS (
-					SELECT 1 FROM managed_question WHERE scope=? AND archived=0 AND status='pending'
-				)
-				ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,digest=excluded.digest`)
-					.run(scope, turnId, digest(normalizedPrompt), scope);
-				if (stored.changes === 1) {
-					this.database
-						.prepare(`INSERT INTO question_auto_validation_hold(scope,turn_id,started_at)
-						SELECT ?,?,? WHERE EXISTS (
-							SELECT 1 FROM scheduled_question_validation WHERE scope=? AND due_at>?
-						)
-						ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,started_at=excluded.started_at
-						WHERE turn_id<>excluded.turn_id`)
-						.run(scope, turnId, startedAt, scope, startedAt);
-					return true;
-				}
+				this.database
+					.prepare(`INSERT INTO question_chat_prompt (scope,turn_id,digest) VALUES (?,?,?)
+						ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,digest=excluded.digest`)
+					.run(scope, turnId, digest(normalizedPrompt));
+				this.database
+					.prepare(`INSERT INTO question_auto_validation_hold(scope,turn_id,started_at)
+					SELECT ?,?,? WHERE EXISTS (
+						SELECT 1 FROM scheduled_question_validation WHERE scope=? AND due_at>?
+					)
+					ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,started_at=excluded.started_at
+					WHERE turn_id<>excluded.turn_id`)
+					.run(scope, turnId, startedAt, scope, startedAt);
+				return true;
 			}
 			this.database.prepare("DELETE FROM question_chat_prompt WHERE scope=?").run(scope);
 			this.finishAutoValidationHold(scope);
@@ -434,10 +429,11 @@ export class QuestionRepository {
 		scope: string,
 		questionId: string,
 		input: z.output<typeof questionChatAnswer>,
+		sourceScope = scope,
 	): QuestionDetail {
 		return this.write(() => {
-			this.verifyChatSource(scope, input);
-			const eventId = sourceEventId([scope, input.turnId, questionId]);
+			this.verifyChatSource(sourceScope, input);
+			const eventId = sourceEventId([sourceScope, input.turnId, questionId]);
 			const mutation =
 				input.kind === "validate"
 					? ({ kind: input.kind, option: input.option, body: input.quote } as const)
@@ -459,13 +455,15 @@ export class QuestionRepository {
 	}
 
 	/** Validates the exact current batch or reports the exceptions before making any change. */
-	recordChatBatch(scope: string, input: Batch) {
+	recordChatBatch(scope: string, input: Batch, sourceScope = scope) {
 		return this.write(() => {
-			this.verifyChatSource(scope, input);
+			this.verifyChatSource(sourceScope, input);
+			this.assertScope(scope);
 			const targets = new Set(input.targets.map(({ questionId }) => questionId));
 			if (targets.size !== input.targets.length) throw new TaskError("invalid_context");
 			const batchDigest = digest(
 				JSON.stringify([
+					...(sourceScope === scope ? [] : [sourceScope]),
 					input.quote,
 					input.option,
 					input.allPending,
@@ -489,7 +487,7 @@ export class QuestionRepository {
 					conflicts.push({ questionId: target.questionId, reason: "not_found" });
 					return [];
 				}
-				const eventId = sourceEventId([scope, input.turnId, question.id]);
+				const eventId = sourceEventId([sourceScope, input.turnId, question.id]);
 				const event = this.database
 					.prepare("SELECT kind,body,option,question_id FROM question_event WHERE id=?")
 					.get(eventId);
