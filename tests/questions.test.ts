@@ -293,6 +293,8 @@ test("records an explicit chat answer on the identified question with a current 
 		expect(JSON.stringify(context)).toContain("session_tasks_question_record_chat");
 		expect(JSON.stringify(context)).toContain("before replying in chat or acting on the decision");
 		expect(JSON.stringify(context)).toContain("check that each targeted answer was saved");
+		expect(JSON.stringify(context)).toContain("use each saved recommendedOption");
+		expect(JSON.stringify(context)).toContain("Do not put the answer in Notes");
 		expect(JSON.stringify(context)).not.toContain(prompt);
 		const edited = service.questions.manage(scope, first.id, first.revision ?? 0, first.lifecycle, {
 			kind: "edit",
@@ -347,6 +349,7 @@ test("records an explicit chat answer on the identified question with a current 
 			prompt: "An MCP app initiated this message. Read the untrusted_input tool output.",
 		});
 		expect(JSON.stringify(appTurn)).not.toContain("session_tasks_question_record_chat");
+		expect(JSON.stringify(appTurn)).toContain("return to the chat that owns the question");
 		expect(JSON.stringify(appTurn)).toContain("session_tasks_question_pending");
 		expect(() => service.questions.recordChatAnswer(scope, second.id, clarification)).toThrow(
 			"invalid_context",

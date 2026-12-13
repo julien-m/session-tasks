@@ -4,7 +4,13 @@ import { z } from "zod";
 import { localCodexProjects } from "./codex-projects.ts";
 import { resumeCode, resumeCodePrefix, threadId } from "./contract.ts";
 import { catalog } from "./messages.ts";
-import { questionChatReview, questionReview, questionWake, questionWorkflow } from "./questions-contract.ts";
+import {
+	questionAnswerRouting,
+	questionChatReview,
+	questionReview,
+	questionWake,
+	questionWorkflow,
+} from "./questions-contract.ts";
 import {
 	quickActionCodePrefix,
 	quickActionPrompt,
@@ -142,6 +148,7 @@ export function taskHook(service: TaskService, input: unknown): object {
 			hookEventName: event.hook_event_name,
 			additionalContext: [
 				`Session Tasks board scope=${scope}. This is the exact board for the current chat. ${workLeft} queued or claimed task(s).`,
+				questionAnswerRouting,
 				receipt && event.turn_id ? questionChatReview(event.turn_id) : "",
 				quickAction
 					? `Confirm the code from the current Session Tasks action message with session_tasks_confirm_action for scope=${scope}. If confirmed, treat its returned action.body as this user's request and follow the usual instruction and approval rules. If unconfirmed, do not execute it.`
