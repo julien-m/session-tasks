@@ -150,6 +150,14 @@ export interface QuestionSummary {
 	automatic?: true;
 	autoValidationDueAt?: number;
 }
+export function formatQuestionTitle({
+	position,
+	title,
+}: Pick<QuestionSummary, "position" | "title">): string {
+	const reference = `Q${position}`;
+	const text = title.replace(new RegExp(`^Q\\s*${position}\\s*[·:–—-]\\s*(?=\\S)`, "iu"), "");
+	return `${reference} · ${text}`;
+}
 export interface QuestionEvent {
 	id: string;
 	position: number;
@@ -183,7 +191,7 @@ export const questionAuthoring = [
 	"In context, write one short narrative paragraph. Start with a concrete situation: who is trying to do what, and what happens or is at stake. Then say exactly what the user needs to decide. In the same paragraph, say which choice you recommend, why, and what that choice lets proceed or leaves blocked. Use everyday language and explain any term essential to making the decision.",
 	"Use observed facts when known. Introduce a hypothetical example with 'If' or the equivalent in the user's language and say what remains uncertain when it affects the decision. For a simple information request, name the missing information and say what it unlocks. Omit a recommendation if there are no choices.",
 	"Keep choice labels short. In each option description, explain what would concretely change and the main trade-off. Recommend one of the stated choices without silently combining or broadening them. Select that same choice in recommendation and keep its specific reason.",
-	"When presenting a saved question in chat, show the title in bold, then the same paragraph, then any choices the reader needs. Use the paragraph as written in context instead of replacing it with a checklist or a reference to the plan.",
+	"When presenting a saved question in chat, show the title in bold, then the same paragraph, then any choices the reader needs. Use the paragraph as written in context instead of replacing it with a checklist or a reference to the plan. Prefix the displayed title with Q and the returned position (for example Q85 · Title). Use that same number when referring to the question later.",
 ].join(" ");
 /** Directs answer requests to the owning board, even when the current turn has no receipt. */
 export const questionAnswerRouting =

@@ -7,6 +7,7 @@ import { expect, test } from "vitest";
 import { taskHook } from "../src/hook.ts";
 import { QuestionRepository } from "../src/question-repository.ts";
 import {
+	formatQuestionTitle,
 	questionAutoDelayMs,
 	questionChatAnswer,
 	questionInput,
@@ -14,6 +15,18 @@ import {
 } from "../src/questions-contract.ts";
 import { openDatabase, TaskRepository } from "../src/repository.ts";
 import { TaskService } from "../src/task-service.ts";
+
+test("uses the saved question number and normalizes a matching prefix", () => {
+	expect(formatQuestionTitle({ position: 85, title: "Libellé des exports" })).toBe(
+		"Q85 · Libellé des exports",
+	);
+	expect(formatQuestionTitle({ position: 85, title: "Q 85 - Libellé des exports" })).toBe(
+		"Q85 · Libellé des exports",
+	);
+	expect(formatQuestionTitle({ position: 85, title: "Q850 · Décision liée" })).toBe(
+		"Q85 · Q850 · Décision liée",
+	);
+});
 
 test("automatically selects only eligible recommendations in the opted-in chat after the deadline", () => {
 	const db = openDatabase(":memory:");

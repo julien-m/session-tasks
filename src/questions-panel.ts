@@ -1,12 +1,13 @@
 /** Renders the list, discussion and explicit answer form in the existing Session Tasks panel. */
 import type { z } from "zod";
-import type {
-	QuestionDetail,
-	QuestionEvent,
-	QuestionFilter,
-	QuestionPage,
-	QuestionSummary,
-	questionMutation,
+import {
+	formatQuestionTitle,
+	type QuestionDetail,
+	type QuestionEvent,
+	type QuestionFilter,
+	type QuestionPage,
+	type QuestionSummary,
+	type questionMutation,
 } from "./questions-contract.ts";
 import { questionsCatalog } from "./questions-messages.ts";
 
@@ -349,7 +350,11 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			const list = node("ul", undefined, "questions-list");
 			for (const question of page.items) {
 				const row = node("li");
-				const control = button(question.title, () => navigate(question.id), "quiet question-row");
+				const control = button(
+					formatQuestionTitle(question),
+					() => navigate(question.id),
+					"quiet question-row",
+				);
 				control.prepend(
 					node(
 						"span",
@@ -466,7 +471,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			unconfirmedWrite = undefined;
 			if (input.kind === "validate" || input.kind === "cancel") {
 				const notice = input.kind === "cancel" ? t.cancelSaved : t.answerSaved;
-				void notify(saved.title, notice);
+				void notify(formatQuestionTitle(saved), notice);
 				const next = chain ? await nextQuestion(saved).catch(() => undefined) : undefined;
 				if (generation !== origin) return;
 				saving = false;
@@ -479,7 +484,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			else answer = "";
 			renderDetail();
 			content.querySelector<HTMLElement>("h2")?.focus();
-			void notify(saved.title);
+			void notify(formatQuestionTitle(saved));
 		} catch {
 			if (generation === origin) {
 				showFeedback(t.saveError);
@@ -697,7 +702,7 @@ export function createQuestionsPanel(host: QuestionsHost) {
 			},
 			cancelled: { label: t.cancelledByYou, className: "question-state question-state-cancelled" },
 		}[state];
-		const heading = node("h2", question.title);
+		const heading = node("h2", formatQuestionTitle(question));
 		heading.tabIndex = -1;
 		top.append(
 			button(t.back, () => navigate()),
