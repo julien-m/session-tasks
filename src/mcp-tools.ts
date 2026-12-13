@@ -367,7 +367,7 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_pending",
-		"Read user follow-ups, validated answers, cancelled and reopened questions for this exact chat. If a new follow-up gives a clear decision, use session_tasks_question_validate_follow_up. For a clarification, reply with session_tasks_question_reply. Acknowledge validate, cancel or reopen once taken into account.",
+		"Read user follow-ups, validated answers, cancelled and reopened questions for this exact chat. If a new follow-up gives a clear decision, use session_tasks_question_validate_follow_up. For a clarification submitted in the question, use session_tasks_question_reply and keep the answer in the question. Acknowledge validate, cancel or reopen once taken into account.",
 		scoped,
 		true,
 		({ scope }, context) =>
@@ -383,7 +383,7 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_reply",
-		"Reply inside a stored question to a request for clarification. This adds to the discussion and keeps the question's status. For a clear user decision, use session_tasks_question_validate_follow_up. Use the follow-up event.id as replyTo and a fresh UUIDv4 as eventId. Reuse eventId to retry.",
+		"Reply inside a stored question to a request for clarification. This adds to the discussion and keeps the question's status. If the clarification was submitted in the question, use this tool without a chat preamble or a duplicate chat answer. For a clear user decision, use session_tasks_question_validate_follow_up. Use the follow-up event.id as replyTo and a fresh UUIDv4 as eventId. Reuse eventId to retry.",
 		questionEvent.extend({ replyTo: id, body: questionText }),
 		false,
 		({ scope, questionId, eventId, replyTo, body }, context) =>

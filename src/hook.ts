@@ -7,6 +7,7 @@ import { catalog } from "./messages.ts";
 import {
 	questionAnswerRouting,
 	questionChatReview,
+	questionClarificationReply,
 	questionReview,
 	questionWake,
 	questionWorkflow,
@@ -176,6 +177,7 @@ export function taskHook(service: TaskService, input: unknown): object {
 					: []),
 				workBoundaries,
 				"Mark each task done only after a check passes, with inspectable evidence. Record concrete blockers on the task.",
+				hasQuestionUpdate && (isQuestionWake || isMcpMessage) ? questionClarificationReply : "",
 			]
 				.filter(Boolean)
 				.join(" "),

@@ -212,7 +212,20 @@ test("keeps decisions, pending follow-ups and answers on the question across pro
 		});
 		expect(JSON.stringify(wake)).toContain("session_tasks_question_pending");
 		expect(JSON.stringify(wake)).toContain("session_tasks_question_validate_follow_up");
+		expect(JSON.stringify(wake)).toContain("Save the clarification only in the question");
+		expect(JSON.stringify(wake)).toContain(
+			"Do not post chat progress, a duplicate answer, or a confirmation",
+		);
 		expect(JSON.stringify(wake)).not.toContain("Et pour les exports");
+		const ordinaryPrompt = taskHook(agent, {
+			hook_event_name: "UserPromptSubmit",
+			session_id: session,
+			turn_id: randomUUID(),
+			prompt: "Peux-tu expliquer la pagination ici dans le chat ?",
+		});
+		expect(JSON.stringify(ordinaryPrompt)).toContain(
+			"If the current human chat prompt asks for a clarification, answer that prompt in chat",
+		);
 		expect(agent.questions.pending(scope)[0]?.event.id).toBe(followUp);
 		const answered = agent.questions.reply(
 			scope,
