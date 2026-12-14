@@ -44,6 +44,7 @@ import { pendingQuestionEvents, QuestionRepository } from "./question-repository
 import {
 	guardQuestionEventRevisions,
 	migrateQuestionCancellations,
+	QUESTION_CHAT_PROMPT_LEGACY_COLUMN,
 	QUESTION_CHAT_PROMPT_SCHEMA,
 	QUESTION_SCHEMA,
 } from "./questions-schema.ts";
@@ -312,7 +313,10 @@ export function openDatabase(path: string): DatabaseSync {
 			throw error;
 		}
 	}
-	if (schemaVersion() < 4) {
+	const needsReceiptRepair = () =>
+		schemaVersion() === 4 &&
+		!database.prepare("SELECT 1 FROM pragma_table_info('question_chat_prompt') WHERE name='legacy'").get();
+	if (schemaVersion() < 4 || needsReceiptRepair()) {
 		database.exec("BEGIN IMMEDIATE");
 		try {
 			if (schemaVersion() < 4) {
@@ -323,6 +327,12 @@ export function openDatabase(path: string): DatabaseSync {
 						SELECT scope,turn_id,digest,1 FROM question_chat_prompt_previous;
 					DROP TABLE question_chat_prompt_previous;
 					PRAGMA user_version=4;
+				`);
+			} else if (needsReceiptRepair()) {
+				// An intermediate build marked the database v4 before this column was introduced.
+				database.exec(`
+					ALTER TABLE question_chat_prompt ADD COLUMN ${QUESTION_CHAT_PROMPT_LEGACY_COLUMN};
+					UPDATE question_chat_prompt SET legacy=1;
 				`);
 			}
 			database.exec("COMMIT");

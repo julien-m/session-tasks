@@ -532,6 +532,13 @@ test("keeps both human messages of one turn verifiable on the owning board", () 
 	}
 });
 
+function legacyChatEventId(scope: string, turnId: string, questionId: string): string {
+	const hash = createHash("sha256")
+		.update(JSON.stringify([scope, turnId, questionId]))
+		.digest("hex");
+	return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
 test("migrates active receipts without dropping the existing fingerprint", () => {
 	const folder = mkdtempSync(join(tmpdir(), "session-tasks-question-receipts-"));
 	const path = join(folder, "test.sqlite");
@@ -542,10 +549,7 @@ test("migrates active receipts without dropping the existing fingerprint", () =>
 		const quote = "le libellé Liste";
 		const prompt = `Explique-moi ${quote}.`;
 		const digest = createHash("sha256").update(prompt).digest("hex");
-		const hash = createHash("sha256")
-			.update(JSON.stringify([scope, turnId, questionId]))
-			.digest("hex");
-		const legacyId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+		const legacyId = legacyChatEventId(scope, turnId, questionId);
 		const initial = openDatabase(path);
 		try {
 			initial.exec(`DROP TABLE question_chat_prompt;
@@ -593,6 +597,109 @@ test("migrates active receipts without dropping the existing fingerprint", () =>
 			migrated.close();
 			db.close();
 		}
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+});
+
+test("repairs an incomplete v4 receipt table and preserves existing receipts and decisions", () => {
+	const folder = mkdtempSync(join(tmpdir(), "session-tasks-incomplete-v4-"));
+	const path = join(folder, "test.sqlite");
+	try {
+		const initial = openDatabase(path);
+		const service = new TaskService(new TaskRepository(initial));
+		const source = service.bind(randomUUID());
+		const owner = service.bind(randomUUID());
+		const turnId = randomUUID();
+		const prompt = "Utilise ce libellé pour la fiche.";
+		const input = questionInput.parse({ title: "Quel libellé ?", options: [] });
+		const previous = service.questions.add(owner, randomUUID(), input);
+		const saved = service.questions.userEvent(
+			owner,
+			previous.id,
+			legacyChatEventId(source, turnId, previous.id),
+			previous.lifecycle,
+			{
+				kind: "validate",
+				body: prompt,
+			},
+		);
+		const pending = service.questions.add(owner, randomUUID(), input);
+		const clarification = service.questions.add(owner, randomUUID(), input);
+		const existingReply = service.questions.userEvent(
+			owner,
+			clarification.id,
+			legacyChatEventId(source, turnId, clarification.id),
+			clarification.lifecycle,
+			{
+				kind: "follow_up",
+				body: prompt,
+			},
+		);
+		const nextPrompt = `Correction du menu : ${prompt}`;
+		try {
+			service.questions.observeChatPrompt(source, turnId, prompt);
+			initial.exec("ALTER TABLE question_chat_prompt DROP COLUMN legacy");
+			expect(initial.prepare("PRAGMA user_version").get()?.user_version).toBe(4);
+		} finally {
+			initial.close();
+		}
+		const decisions: string[] = [];
+		for (let open = 0; open < 2; open++) {
+			const db = openDatabase(path);
+			try {
+				const questions = new TaskService(new TaskRepository(db)).questions;
+				expect(questions.get(owner, previous.id)).toEqual(saved);
+				const answer = {
+					turnId,
+					prompt,
+					quote: prompt,
+					kind: "validate" as const,
+					lifecycle: previous.lifecycle,
+				};
+				expect(questions.recordChatAnswer(owner, previous.id, answer, source)).toEqual(saved);
+				const followUp = { ...answer, kind: "follow_up" as const, lifecycle: clarification.lifecycle };
+				if (open === 0) {
+					expect(questions.recordChatAnswer(owner, clarification.id, followUp, source)).toEqual(
+						existingReply,
+					);
+					questions.observeChatPrompt(source, turnId, nextPrompt);
+				}
+				const distinctReply = questions.recordChatAnswer(
+					owner,
+					clarification.id,
+					{ ...followUp, prompt: nextPrompt },
+					source,
+				);
+				expect(distinctReply.events).toHaveLength(2);
+				expect(distinctReply.events[0]).toEqual(existingReply.events[0]);
+				expect(distinctReply.events[1]?.id).not.toBe(existingReply.events[0]?.id);
+				const result = questions.recordChatAnswer(
+					owner,
+					pending.id,
+					{
+						turnId,
+						prompt,
+						quote: prompt,
+						kind: "validate",
+						lifecycle: pending.lifecycle,
+					},
+					source,
+				);
+				expect(result.status).toBe("validated");
+				expect(result.events).toHaveLength(1);
+				expect(
+					db.prepare("SELECT legacy FROM question_chat_prompt WHERE scope=? ORDER BY legacy").all(source),
+				).toEqual([{ legacy: 0 }, { legacy: 1 }]);
+				expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(4);
+				expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+				decisions.push(result.decision?.id ?? "");
+			} finally {
+				db.close();
+			}
+		}
+		expect(decisions[0]).toBeTruthy();
+		expect(decisions[1]).toBe(decisions[0]);
 	} finally {
 		rmSync(folder, { recursive: true, force: true });
 	}

@@ -27,12 +27,15 @@ CREATE TABLE IF NOT EXISTS ${name} (
 `;
 }
 
+/** Preserves legacy event replay for receipts written before the compatibility marker. */
+export const QUESTION_CHAT_PROMPT_LEGACY_COLUMN = "legacy INTEGER NOT NULL DEFAULT 0 CHECK(legacy IN (0,1))";
+
 /** Fingerprints for the active human turn, shared by both hosts. */
 export const QUESTION_CHAT_PROMPT_SCHEMA = `CREATE TABLE IF NOT EXISTS question_chat_prompt (
   scope TEXT NOT NULL REFERENCES board(scope) ON DELETE CASCADE,
   turn_id TEXT NOT NULL CHECK(length(CAST(turn_id AS BLOB)) BETWEEN 1 AND 256),
   digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*'),
-  legacy INTEGER NOT NULL DEFAULT 0 CHECK(legacy IN (0,1)),
+  ${QUESTION_CHAT_PROMPT_LEGACY_COLUMN},
   PRIMARY KEY(scope,turn_id,digest)
 ) STRICT;`;
 
