@@ -122,7 +122,7 @@ test("migrates the Notes size limit without rewriting existing text or losing re
 	}
 
 	const { database, service } = harness(path);
-	expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(3);
+	expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(4);
 	expect(database.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
 	expect(service.readNoteRevision(scope, 1)).toEqual({ revision: 1, body: historical });
 	expect(service.readNote(scope)).toEqual({ revision: 2, body: current });

@@ -50,6 +50,7 @@ type SummaryRow = Omit<QuestionSummary, "validated" | "revision" | "archived" | 
 type EventRow = Omit<QuestionEvent, "automatic"> & { automatic: 0 | 1 };
 type Management = z.output<typeof questionManagement>;
 type Batch = z.output<typeof questionBatchAnswer>;
+type ChatReceipt = { digest: string; legacy: boolean };
 
 function summary({ validated, revision, archived, automatic, dueAt, ...row }: SummaryRow): QuestionSummary {
 	return {
@@ -427,16 +428,27 @@ export class QuestionRepository {
 		});
 	}
 
-	/** Replaces the receipt on a new human turn. No chat text is persisted here. */
+	/** Retains each receipt within the active human turn. No chat text is persisted here. */
 	observeChatPrompt(scope: string, turnId?: string, prompt?: string): boolean {
 		const startedAt = this.now();
 		return this.write(() => {
 			// Chat clients may omit surrounding whitespace when copying the current prompt into a tool call.
 			const normalizedPrompt = prompt?.trim();
-			if (turnId && normalizedPrompt && prompt && prompt.length <= CHAT_ANSWER_PROMPT_LIMIT) {
+			if (turnId) {
+				// Codex can deliver multiple human messages with the same turn ID.
+				this.database
+					.prepare("DELETE FROM question_chat_prompt WHERE scope=? AND turn_id<>?")
+					.run(scope, turnId);
+				if (!normalizedPrompt || !prompt || prompt.length > CHAT_ANSWER_PROMPT_LIMIT) {
+					// An unverifiable message must not revoke other human messages already seen in this turn.
+					this.database
+						.prepare("DELETE FROM question_auto_validation_hold WHERE scope=? AND turn_id<>?")
+						.run(scope, turnId);
+					return false;
+				}
 				this.database
 					.prepare(`INSERT INTO question_chat_prompt (scope,turn_id,digest) VALUES (?,?,?)
-						ON CONFLICT(scope) DO UPDATE SET turn_id=excluded.turn_id,digest=excluded.digest`)
+						ON CONFLICT(scope,turn_id,digest) DO NOTHING`)
 					.run(scope, turnId, digest(normalizedPrompt));
 				this.database
 					.prepare(`INSERT INTO question_auto_validation_hold(scope,turn_id,started_at)
@@ -468,8 +480,8 @@ export class QuestionRepository {
 		sourceScope = scope,
 	): QuestionDetail {
 		return this.write(() => {
-			this.verifyChatSource(sourceScope, input);
-			const eventId = sourceEventId([sourceScope, input.turnId, questionId]);
+			const receipt = this.verifyChatSource(sourceScope, input);
+			const eventId = this.chatEventId(sourceScope, questionId, receipt, input);
 			const mutation =
 				input.kind === "validate"
 					? ({ kind: input.kind, option: input.option, body: input.quote } as const)
@@ -492,26 +504,49 @@ export class QuestionRepository {
 		});
 	}
 
-	private verifyChatSource(scope: string, input: Pick<Batch, "turnId" | "prompt" | "quote">): void {
-		const receipt = this.database
-			.prepare("SELECT digest FROM question_chat_prompt WHERE scope=? AND turn_id=?")
-			.get(scope, input.turnId);
+	private verifyChatSource(scope: string, input: Pick<Batch, "turnId" | "prompt" | "quote">): ChatReceipt {
 		const prompt = input.prompt.trim();
+		const promptDigest = digest(prompt);
 		// An update can leave one in-flight receipt with the pre-normalization digest.
-		const matches =
-			receipt?.digest === digest(prompt) ||
-			(prompt !== input.prompt && receipt?.digest === digest(input.prompt));
-		if (!matches || !prompt.includes(input.quote)) throw new TaskError("invalid_context");
+		const receipt = this.database
+			.prepare(`SELECT legacy FROM question_chat_prompt WHERE scope=? AND turn_id=? AND digest IN (?,?)
+				ORDER BY legacy DESC LIMIT 1`)
+			.get(scope, input.turnId, promptDigest, prompt === input.prompt ? promptDigest : digest(input.prompt));
+		if (!receipt || !prompt.includes(input.quote)) throw new TaskError("invalid_context");
+		return { digest: promptDigest, legacy: receipt.legacy === 1 };
+	}
+
+	private chatEventId(
+		sourceScope: string,
+		questionId: string,
+		receipt: ChatReceipt,
+		{
+			turnId,
+			quote,
+			kind,
+			option,
+		}: { turnId: string; quote: string; kind: "validate" | "follow_up"; option?: number | undefined },
+	): string {
+		const eventId = sourceEventId([sourceScope, turnId, questionId, receipt.digest]);
+		if (!receipt.legacy) return eventId;
+		const legacyId = sourceEventId([sourceScope, turnId, questionId]);
+		// Before schema v4, a saved event had no message fingerprint in its ID. Reuse an exact legacy retry.
+		const legacy = this.database
+			.prepare(
+				"SELECT 1 FROM question_event WHERE id=? AND question_id=? AND kind=? AND body=? AND option IS ?",
+			)
+			.get(legacyId, questionId, kind, quote, option ?? null);
+		return legacy ? legacyId : eventId;
 	}
 
 	/** Validates the exact current batch or reports the exceptions before making any change. */
 	recordChatBatch(scope: string, input: Batch, sourceScope = scope) {
 		return this.write(() => {
-			this.verifyChatSource(sourceScope, input);
+			const receipt = this.verifyChatSource(sourceScope, input);
 			this.assertScope(scope);
 			const targets = new Set(input.targets.map(({ questionId }) => questionId));
 			if (targets.size !== input.targets.length) throw new TaskError("invalid_context");
-			const batchDigest = digest(
+			const legacyBatchDigest = digest(
 				JSON.stringify([
 					...(sourceScope === scope ? [] : [sourceScope]),
 					input.quote,
@@ -522,10 +557,11 @@ export class QuestionRepository {
 						.map(({ questionId, lifecycle, revision }) => [questionId, lifecycle, revision]),
 				]),
 			);
+			const batchDigest = digest(JSON.stringify([receipt.digest, legacyBatchDigest]));
 			const replayBatch = Boolean(
 				this.database
-					.prepare("SELECT 1 FROM question_chat_batch WHERE scope=? AND turn_id=? AND digest=?")
-					.get(scope, input.turnId, batchDigest),
+					.prepare("SELECT 1 FROM question_chat_batch WHERE scope=? AND turn_id=? AND digest IN (?,?)")
+					.get(scope, input.turnId, batchDigest, receipt.legacy ? legacyBatchDigest : batchDigest),
 			);
 			const conflicts: Array<{ questionId: string; title?: string; reason: string }> = [];
 			const prepared = input.targets.flatMap((target) => {
@@ -537,7 +573,10 @@ export class QuestionRepository {
 					conflicts.push({ questionId: target.questionId, reason: "not_found" });
 					return [];
 				}
-				const eventId = sourceEventId([sourceScope, input.turnId, question.id]);
+				const eventId = this.chatEventId(sourceScope, question.id, receipt, {
+					...input,
+					kind: "validate",
+				});
 				const event = this.database
 					.prepare("SELECT kind,body,option,question_id FROM question_event WHERE id=?")
 					.get(eventId);

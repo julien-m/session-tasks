@@ -44,6 +44,7 @@ import { pendingQuestionEvents, QuestionRepository } from "./question-repository
 import {
 	guardQuestionEventRevisions,
 	migrateQuestionCancellations,
+	QUESTION_CHAT_PROMPT_SCHEMA,
 	QUESTION_SCHEMA,
 } from "./questions-schema.ts";
 import { BOARD_NOTES_SCHEMA, BOARD_PANEL_VIEW_SCHEMA, MAX_STOP_PASSES, SCHEMA } from "./schema.ts";
@@ -302,6 +303,26 @@ export function openDatabase(path: string): DatabaseSync {
 					DROP TABLE board_note_previous;
 					DROP TABLE board_note_history_previous;
 					PRAGMA user_version=3;
+				`);
+			}
+			database.exec("COMMIT");
+		} catch (error) {
+			database.exec("ROLLBACK");
+			database.close();
+			throw error;
+		}
+	}
+	if (schemaVersion() < 4) {
+		database.exec("BEGIN IMMEDIATE");
+		try {
+			if (schemaVersion() < 4) {
+				database.exec(`
+					ALTER TABLE question_chat_prompt RENAME TO question_chat_prompt_previous;
+					${QUESTION_CHAT_PROMPT_SCHEMA}
+					INSERT INTO question_chat_prompt(scope,turn_id,digest,legacy)
+						SELECT scope,turn_id,digest,1 FROM question_chat_prompt_previous;
+					DROP TABLE question_chat_prompt_previous;
+					PRAGMA user_version=4;
 				`);
 			}
 			database.exec("COMMIT");

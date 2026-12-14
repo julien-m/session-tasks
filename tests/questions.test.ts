@@ -1,12 +1,14 @@
 /** Exercises the persisted question lifecycle, retries and scope boundaries on Node SQLite. */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
 import { taskHook } from "../src/hook.ts";
 import { QuestionRepository } from "../src/question-repository.ts";
 import {
+	CHAT_ANSWER_PROMPT_LIMIT,
 	formatQuestionTitle,
 	questionAutoDelayMs,
 	questionChatAnswer,
@@ -300,7 +302,7 @@ test("keeps decisions, pending follow-ups and answers on the question across pro
 		});
 		expect(custom.decision).toMatchObject({ body: "Repousser la pagination.", option: null });
 		expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-		expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(3);
+		expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(4);
 	} finally {
 		agentDb.close();
 		db.close();
@@ -459,6 +461,143 @@ test("validates a new question and a known question in another chat from one hum
 	}
 });
 
+test("keeps both human messages of one turn verifiable on the owning board", () => {
+	const db = openDatabase(":memory:");
+	try {
+		const service = new TaskService(new TaskRepository(db));
+		const session = randomUUID();
+		const source = service.bind(session);
+		const owner = service.bind(randomUUID());
+		const turnId = randomUUID();
+		const observe = (prompt: string, turn_id = turnId) =>
+			taskHook(service, { hook_event_name: "UserPromptSubmit", session_id: session, turn_id, prompt });
+		const card = questionInput.parse({
+			title: "Quel titre ?",
+			options: [{ label: "Liste" }, { label: "Fichiers" }],
+			recommendation: { option: 1, reason: "Le libellé est court." },
+		});
+		const first = service.questions.add(owner, randomUUID(), card);
+		const second = service.questions.add(owner, randomUUID(), card);
+		const firstMessage = "Pour le premier titre, choisis Liste et explique-moi la deuxième fiche.";
+		const secondMessage = "Pour la deuxième fiche, je choisis Fichiers.";
+		observe(firstMessage);
+		observe(secondMessage);
+		observe(secondMessage);
+		const oversized = "x".repeat(CHAT_ANSWER_PROMPT_LIMIT + 1);
+		expect(JSON.stringify(observe(oversized))).not.toContain("Questions receipt for turn");
+		const batch = {
+			turnId,
+			prompt: firstMessage,
+			quote: "choisis Liste",
+			option: 1,
+			allPending: false,
+			targets: [{ questionId: first.id, lifecycle: first.lifecycle, revision: first.revision ?? 0 }],
+		};
+		const reply = questionChatAnswer.parse({
+			turnId,
+			prompt: firstMessage,
+			quote: "explique-moi la deuxième fiche",
+			kind: "follow_up",
+			lifecycle: second.lifecycle,
+		});
+		const choice = questionChatAnswer.parse({
+			turnId,
+			prompt: secondMessage,
+			quote: "je choisis Fichiers",
+			kind: "validate",
+			option: 2,
+			lifecycle: second.lifecycle,
+		});
+		const result = service.questions.recordChatBatch(owner, batch, source);
+		expect(result.applied).toBe(true);
+		expect(service.questions.recordChatBatch(owner, batch, source)).toEqual(result);
+		expect(service.questions.recordChatAnswer(owner, second.id, reply, source).status).toBe("pending");
+		const saved = service.questions.recordChatAnswer(owner, second.id, choice, source);
+		expect(saved.events.map(({ kind }) => kind)).toEqual(["follow_up", "validate"]);
+		expect(saved.decision?.option).toBe(2);
+		expect(service.questions.recordChatAnswer(owner, second.id, choice, source)).toEqual(saved);
+		expect(() =>
+			service.questions.recordChatAnswer(owner, second.id, { ...choice, prompt: choice.quote }, source),
+		).toThrow("invalid_context");
+		expect(() => service.questions.recordChatAnswer(owner, second.id, choice, owner)).toThrow(
+			"invalid_context",
+		);
+		observe(oversized, randomUUID());
+		expect(() => service.questions.recordChatBatch(owner, batch, source)).toThrow("invalid_context");
+		expect(() => service.questions.recordChatAnswer(owner, second.id, choice, source)).toThrow(
+			"invalid_context",
+		);
+	} finally {
+		db.close();
+	}
+});
+
+test("migrates active receipts without dropping the existing fingerprint", () => {
+	const folder = mkdtempSync(join(tmpdir(), "session-tasks-question-receipts-"));
+	const path = join(folder, "test.sqlite");
+	try {
+		const scope = randomUUID();
+		const turnId = randomUUID();
+		const questionId = randomUUID();
+		const quote = "le libellé Liste";
+		const prompt = `Explique-moi ${quote}.`;
+		const digest = createHash("sha256").update(prompt).digest("hex");
+		const hash = createHash("sha256")
+			.update(JSON.stringify([scope, turnId, questionId]))
+			.digest("hex");
+		const legacyId = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+		const initial = openDatabase(path);
+		try {
+			initial.exec(`DROP TABLE question_chat_prompt;
+				CREATE TABLE question_chat_prompt (
+					scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
+					turn_id TEXT NOT NULL CHECK(length(CAST(turn_id AS BLOB)) BETWEEN 1 AND 256),
+					digest TEXT NOT NULL CHECK(length(digest)=64 AND digest NOT GLOB '*[^0-9a-f]*')
+				) STRICT;
+				PRAGMA user_version=3;`);
+			initial.prepare("INSERT INTO board VALUES (?,?)").run(randomUUID(), scope);
+			initial.prepare("INSERT INTO question_chat_prompt VALUES (?,?,?)").run(scope, turnId, digest);
+			const service = new TaskService(new TaskRepository(initial));
+			const card = service.questions.add(
+				scope,
+				questionId,
+				questionInput.parse({ title: "Quel titre ?", options: [] }),
+			);
+			service.questions.userEvent(scope, questionId, legacyId, card.lifecycle, {
+				kind: "follow_up",
+				body: quote,
+			});
+		} finally {
+			initial.close();
+		}
+		const db = new DatabaseSync(path);
+		const migrated = openDatabase(path);
+		try {
+			const service = new TaskService(new TaskRepository(migrated));
+			const card = service.questions.get(scope, questionId);
+			const next = `Et dans le menu, explique-moi ${quote}.`;
+			service.questions.observeChatPrompt(scope, turnId, next);
+			expect(
+				db.prepare("SELECT count(*) AS count FROM question_chat_prompt WHERE scope=?").get(scope)?.count,
+			).toBe(2);
+			const reply = { turnId, prompt, quote, kind: "follow_up" as const, lifecycle: card.lifecycle };
+			expect(service.questions.recordChatAnswer(scope, card.id, reply).events.map(({ id }) => id)).toEqual([
+				legacyId,
+			]);
+			const second = service.questions.recordChatAnswer(scope, card.id, { ...reply, prompt: next });
+			expect(second.events).toHaveLength(2);
+			expect(second.events[1]?.id).not.toBe(legacyId);
+			expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(4);
+			expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+		} finally {
+			migrated.close();
+			db.close();
+		}
+	} finally {
+		rmSync(folder, { recursive: true, force: true });
+	}
+});
+
 test("persists one valid question filter per chat without changing the existing panel view", () => {
 	const folder = mkdtempSync(join(tmpdir(), "session-tasks-question-filter-"));
 	const path = join(folder, "test.sqlite");
@@ -479,7 +618,7 @@ test("persists one valid question filter per chat without changing the existing 
 		expect(() =>
 			db.prepare("UPDATE question_panel_view SET filter=? WHERE scope=?").run("unknown", scope),
 		).toThrow();
-		expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(3);
+		expect(db.prepare("PRAGMA user_version").get()?.user_version).toBe(4);
 	} finally {
 		reopened.close();
 		db.close();
