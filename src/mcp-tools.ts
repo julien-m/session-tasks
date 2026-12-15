@@ -382,11 +382,11 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_pending",
-		"Read unread question updates for this exact chat. Use validationOnly to read only confirmed choices, including automatic validations. If a new follow-up gives a clear decision, use session_tasks_question_validate_follow_up. For a clarification submitted in the question, use session_tasks_question_reply and keep the answer in the question. Acknowledge validate, cancel or reopen once taken into account.",
-		scoped.extend({ validationOnly: z.boolean().optional() }),
+		"Read unread question updates for this exact chat without marking them read. Pass nextAfter as after to continue until nextAfter is null. Use validationOnly to read only confirmed choices, including automatic validations. If a new follow-up gives a clear decision, use session_tasks_question_validate_follow_up. For a clarification submitted in the question, use session_tasks_question_reply and keep the answer in the question. Acknowledge validate, cancel or reopen once taken into account.",
+		scoped.extend({ validationOnly: z.boolean().optional(), after: questionPosition.optional() }),
 		true,
-		({ scope, validationOnly }, context) =>
-			result({ pending: service.questions.pending(instructionScope(scope, context), validationOnly) }, true),
+		({ scope, validationOnly, after }, context) =>
+			result(service.questions.pendingPage(instructionScope(scope, context), validationOnly, after), true),
 	);
 	agent(
 		"session_tasks_question_validate_follow_up",

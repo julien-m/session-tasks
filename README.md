@@ -80,6 +80,8 @@ Run `npm run check` for formatting, type and SQLite tests and `npm run verify-mc
 
 Run `npm run verify-live-add` for the live continuation check. It starts a disposable Codex turn, waits for a claimed task, adds a second task through the panel's MCP tool and verifies that both end in the same turn. It uses the installed plugin and trusted hooks. Set `SESSION_TASKS_CODEX_CLI` to the matching Desktop CLI if multiple Codex versions are installed.
 
+For read-only handoffs, `session_tasks_question_pending` lists unread updates in their original order on the bound chat. Pass `nextAfter` as `after` until the cursor is null. Reading the pages preserves unread status.
+
 The experimental native summary companion is separate from the MCP plugin package. Its version-guarded script stages a copy of Codex, inserts the read-only task list immediately after Sources, verifies the archive and signs the staged copy. Installation requires a compatible signing team for its linked libraries and a clean shutdown. The exchange is atomic and leaves the prior bundle in the staging directory for restoration.
 
 In the panel, drop a file, image or plain text anywhere on the list to create a queued task and open its editor with the title field empty. Open a task's details before dropping a file to attach it there. Pasting on a focused row attaches to that task. Pasting on the panel background creates a task. Text pasted into an input keeps its normal behavior. The list scrolls independently of the add and filter controls.
