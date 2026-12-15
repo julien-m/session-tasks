@@ -764,14 +764,26 @@ export class QuestionRepository {
 	}
 
 	pending(scope: string, validationOnly = false): Array<{ event: QuestionEvent; question: QuestionDetail }> {
+		return this.pendingPage(scope, validationOnly).pending;
+	}
+
+	pendingPage(scope: string, validationOnly = false, after = 0) {
 		this.assertScope(scope);
+		const pageSize = 5;
 		const rows = this.database
-			.prepare(`${pendingQuestionEvents} AND (?=0 OR e.kind='validate') ORDER BY e.position LIMIT 5`)
-			.all(scope, Number(validationOnly)) as Array<{ position: number; questionId: string }>;
-		return rows.map(({ position, questionId }) => ({
+			.prepare(
+				`${pendingQuestionEvents} AND (?=0 OR e.kind='validate') AND e.position>? ORDER BY e.position LIMIT ?`,
+			)
+			.all(scope, Number(validationOnly), after, pageSize + 1) as Array<{
+			position: number;
+			questionId: string;
+		}>;
+		const pending = rows.slice(0, pageSize).map(({ position, questionId }) => ({
 			event: this.eventAt(position),
 			question: this.get(scope, questionId),
 		}));
+		const nextAfter = rows.length > pageSize ? (pending.at(-1)?.event.position ?? null) : null;
+		return { pending, nextAfter };
 	}
 
 	hasPending(scope: string): boolean {

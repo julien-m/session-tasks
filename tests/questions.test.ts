@@ -318,6 +318,35 @@ test("keeps decisions, pending follow-ups and answers on the question across pro
 	}
 });
 
+test("paginates unread validations in the owner board without marking them read", () => {
+	const db = openDatabase(":memory:");
+	try {
+		const service = new TaskService(new TaskRepository(db));
+		const q = service.questions;
+		const owner = service.bind(randomUUID());
+		const other = service.bind(randomUUID());
+		const card = questionInput.parse({ title: "Quel titre ?", options: [] });
+		const addValidation = (scope: string) => {
+			const question = q.add(scope, randomUUID(), card);
+			const eventId = randomUUID();
+			q.userEvent(scope, question.id, eventId, question.lifecycle, { kind: "validate", body: "Exports" });
+			return eventId;
+		};
+		const originalEvents = Array.from({ length: 7 }, () => addValidation(owner));
+		const otherEvent = addValidation(other);
+		const first = q.pendingPage(owner, true);
+		expect(first.pending.map(({ event }) => event.id)).toEqual(originalEvents.slice(0, 5));
+		expect(first.nextAfter).toBe(first.pending.at(-1)?.event.position);
+		const second = q.pendingPage(owner, true, first.nextAfter ?? undefined);
+		expect(second.pending.map(({ event }) => event.id)).toEqual(originalEvents.slice(5));
+		expect(second.nextAfter).toBeNull();
+		expect(q.pendingPage(owner, true)).toEqual(first);
+		expect(q.pendingPage(other, true).pending.map(({ event }) => event.id)).toEqual([otherEvent]);
+	} finally {
+		db.close();
+	}
+});
+
 test("sends one wake for an owner without acknowledging its validations", async () => {
 	vi.useFakeTimers();
 	const db = openDatabase(":memory:");
