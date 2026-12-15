@@ -73,6 +73,13 @@ CREATE TABLE IF NOT EXISTS question_option (
   PRIMARY KEY(question_id,position)
 ) STRICT;
 ${questionEventTable("question_event")}
+-- Delivery attempts are independent of the owning chat's acknowledgement (question_event.read_at).
+CREATE TABLE IF NOT EXISTS question_signal (
+  event_id TEXT PRIMARY KEY NOT NULL REFERENCES question_event(id) ON DELETE CASCADE,
+  retry_at INTEGER NOT NULL DEFAULT 0 CHECK(retry_at>=0),
+  sent INTEGER NOT NULL DEFAULT 0 CHECK(sent IN (0,1))
+) STRICT;
+CREATE INDEX IF NOT EXISTS question_signal_due ON question_signal(retry_at,event_id) WHERE sent=0;
 CREATE INDEX IF NOT EXISTS question_event_history ON question_event(question_id,position);
 CREATE UNIQUE INDEX IF NOT EXISTS question_reply_once ON question_event(question_id,reply_to) WHERE reply_to IS NOT NULL;
 CREATE INDEX IF NOT EXISTS question_lifecycle ON question_event(question_id,position)

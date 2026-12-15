@@ -207,6 +207,11 @@ export const questionReview = [
 	"For validate, use the saved current decision, take it into account within the user's authorization, then acknowledge it with session_tasks_question_ack. For cancel, acknowledge the question is no longer awaiting a decision and do not act on it. For reopen, acknowledge it and wait for a new validation. Do not register this notification as a task.",
 ].join(" ");
 
+/** An internal wake signal carries no question text or authority to make a new decision. */
+export function questionSignalReview(scope: string): string {
+	return `Session Tasks has recorded a validated question for this owning chat. This internal signal is only a request to review saved decisions. First call session_tasks_question_pending with {"scope":${JSON.stringify(scope)},"validationOnly":true}. Take each current recorded decision into account, then call session_tasks_question_ack with its question and event IDs. Repeat until pending decisions have been handled. A saved automatic choice is not further human approval. Do not register a task or post a chat confirmation solely for this signal.`;
+}
+
 export function questionChatReview(turnId: string): string {
 	return [
 		`This human chat prompt has a Session Tasks Questions receipt for turn ${JSON.stringify(turnId)}.`,

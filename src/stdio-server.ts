@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio";
 import manifest from "../plugin.json" with { type: "json" };
 import { localCodexProjects } from "./codex-projects.ts";
+import { startCodexQuestionSignals } from "./codex-question-signal.ts";
 import { MAX_UPLOAD_BYTES } from "./contract.ts";
 import { createTaskMcp } from "./mcp-tools.ts";
 import { startQuestionAutoValidation } from "./question-auto-worker.ts";
@@ -16,6 +17,7 @@ const tasks = new TaskRepository(database);
 const projects = localCodexProjects();
 const service = new TaskService(tasks, Date.now, projects);
 startQuestionAutoValidation(service.questions);
+startCodexQuestionSignals(database, manifest.version);
 const actions = new QuickActions(database, tasks, projects);
 const html = readFileSync(new URL("./tasks.html", import.meta.url), "utf8");
 serveStdio(() => createTaskMcp(service, html, manifest.version, actions, { desktopStdio: true }), {

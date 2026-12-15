@@ -172,7 +172,7 @@ export function createTaskMcp(
 	html: string,
 	version: string,
 	actions: QuickActions,
-	{ desktopStdio = false } = {},
+	{ desktopStdio = false, boundScope }: { desktopStdio?: boolean; boundScope?: string } = {},
 ): McpServer {
 	const server = new McpServer({ name: "session-tasks", version, icons });
 	// Codex can refresh a plugin catalog while an open chat still routes reads to the previous server.
@@ -185,9 +185,9 @@ export function createTaskMcp(
 		return metadata.success ? service.bind(metadata.data.threadId) : undefined;
 	};
 	const instructionScope = (scope: string | undefined, context: ServerContext): string => {
-		const desktopScope = desktopBinding(context);
-		if (desktopScope && scope && desktopScope !== scope) throw new TaskError("invalid_scope");
-		const binding = desktopScope ?? scope;
+		const ownerScope = desktopBinding(context) ?? boundScope;
+		if (ownerScope && scope && ownerScope !== scope) throw new TaskError("invalid_scope");
+		const binding = ownerScope ?? scope;
 		if (!binding) throw new TaskError("invalid_scope");
 		return binding;
 	};
@@ -382,11 +382,11 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_pending",
-		"Read user follow-ups, validated answers, cancelled and reopened questions for this exact chat. If a new follow-up gives a clear decision, use session_tasks_question_validate_follow_up. For a clarification submitted in the question, use session_tasks_question_reply and keep the answer in the question. Acknowledge validate, cancel or reopen once taken into account.",
-		scoped,
+		"Read unread question updates for this exact chat. Use validationOnly to read only confirmed choices, including automatic validations. If a new follow-up gives a clear decision, use session_tasks_question_validate_follow_up. For a clarification submitted in the question, use session_tasks_question_reply and keep the answer in the question. Acknowledge validate, cancel or reopen once taken into account.",
+		scoped.extend({ validationOnly: z.boolean().optional() }),
 		true,
-		({ scope }, context) =>
-			result({ pending: service.questions.pending(instructionScope(scope, context)) }, true),
+		({ scope, validationOnly }, context) =>
+			result({ pending: service.questions.pending(instructionScope(scope, context), validationOnly) }, true),
 	);
 	agent(
 		"session_tasks_question_validate_follow_up",

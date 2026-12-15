@@ -4,9 +4,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { taskHook } from "../src/hook.ts";
 import { QuestionRepository } from "../src/question-repository.ts";
+import { startQuestionSignals } from "../src/question-signal.ts";
 import {
 	CHAT_ANSWER_PROMPT_LIMIT,
 	formatQuestionTitle,
@@ -274,7 +275,14 @@ test("keeps decisions, pending follow-ups and answers on the question across pro
 		expect(agent.questions.pending(scope)).toMatchObject([
 			{ event: { kind: "validate", option: 1, body: quote } },
 		]);
+		const resume = () =>
+			JSON.stringify(
+				taskHook(agent, { hook_event_name: "SessionStart", session_id: session, source: "resume" }),
+			);
+		expect(resume()).toContain("session_tasks_question_pending");
+		expect(agent.questions.pending(scope)[0]?.event.id).toBe(validated.decision?.id);
 		expect(agent.questions.ack(scope, questionId, validated.decision?.id ?? "")).toBe(true);
+		expect(resume()).not.toContain("session_tasks_question_pending");
 		const reopen = randomUUID();
 		const reopened = panel.questions.userEvent(scope, questionId, reopen, validated.lifecycle, {
 			kind: "reopen",
@@ -307,6 +315,46 @@ test("keeps decisions, pending follow-ups and answers on the question across pro
 		agentDb.close();
 		db.close();
 		rmSync(folder, { recursive: true, force: true });
+	}
+});
+
+test("sends one wake for an owner without acknowledging its validations", async () => {
+	vi.useFakeTimers();
+	const db = openDatabase(":memory:");
+	const service = new TaskService(new TaskRepository(db));
+	const q = service.questions;
+	const ownerThread = randomUUID();
+	const owner = service.bind(ownerThread);
+	const source = service.bind(randomUUID());
+	const turnId = randomUUID();
+	const prompt = "Je choisis le nouveau titre";
+	const card = questionInput.parse({ title: "Quel titre ?", options: [] });
+	const initial = [q.add(owner, randomUUID(), card), q.add(owner, randomUUID(), card)];
+	for (let index = 0; index < 5; index++) {
+		const older = q.add(owner, randomUUID(), card);
+		q.userEvent(owner, older.id, randomUUID(), older.lifecycle, { kind: "follow_up", body: "Quel impact ?" });
+	}
+	q.observeChatPrompt(source, turnId, prompt);
+	for (const { id, lifecycle } of initial)
+		q.recordChatAnswer(owner, id, { kind: "validate", turnId, prompt, quote: prompt, lifecycle }, source);
+	const send = vi.fn(async () => true);
+	const stop = startQuestionSignals(db, { host: "codex" }, send);
+	const stopSecond = startQuestionSignals(db, { host: "codex" }, send);
+	try {
+		await vi.advanceTimersByTimeAsync(2000);
+		expect(send).toHaveBeenCalledOnce();
+		expect(send).toHaveBeenCalledWith(expect.objectContaining({ threadId: ownerThread, scope: owner }));
+		expect(q.pending(owner).every(({ event }) => event.kind === "follow_up")).toBe(true);
+		const unread = q.pending(owner, true);
+		expect(unread).toHaveLength(2);
+		expect(q.pending(source)).toHaveLength(0);
+		for (const { event, question } of unread) expect(q.ack(owner, question.id, event.id)).toBe(true);
+		expect(q.pending(owner, true)).toEqual([]);
+	} finally {
+		stop();
+		stopSecond();
+		db.close();
+		vi.useRealTimers();
 	}
 });
 

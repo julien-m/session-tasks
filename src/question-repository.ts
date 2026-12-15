@@ -211,6 +211,7 @@ export class QuestionRepository {
 				} else {
 					const eventId = sourceEventId(["auto-validation", id]);
 					this.insertEvent(id, 0, eventId, "validate", null, option, null);
+					this.queueSignal(eventId);
 					this.database
 						.prepare("UPDATE question_auto_validation SET event_id=? WHERE question_id=?")
 						.run(eventId, id);
@@ -494,12 +495,10 @@ export class QuestionRepository {
 				mutation,
 				input.revision,
 			);
-			if (
-				scope !== sourceScope &&
-				input.kind === "validate" &&
-				(saved.archived || saved.decision?.id !== eventId)
-			)
-				throw new TaskError("conflict");
+			if (scope !== sourceScope && input.kind === "validate") {
+				if (saved.archived || saved.decision?.id !== eventId) throw new TaskError("conflict");
+				this.queueSignal(eventId);
+			}
 			return saved;
 		});
 	}
@@ -624,6 +623,7 @@ export class QuestionRepository {
 							{ kind: "validate", option: input.option, body: input.quote },
 							question.revision,
 						);
+				if (!replay && scope !== sourceScope) this.queueSignal(eventId);
 				return {
 					questionId: saved.id,
 					title: saved.title,
@@ -763,11 +763,11 @@ export class QuestionRepository {
 		});
 	}
 
-	pending(scope: string): Array<{ event: QuestionEvent; question: QuestionDetail }> {
+	pending(scope: string, validationOnly = false): Array<{ event: QuestionEvent; question: QuestionDetail }> {
 		this.assertScope(scope);
 		const rows = this.database
-			.prepare(`${pendingQuestionEvents} ORDER BY e.position LIMIT 5`)
-			.all(scope) as Array<{ position: number; questionId: string }>;
+			.prepare(`${pendingQuestionEvents} AND (?=0 OR e.kind='validate') ORDER BY e.position LIMIT 5`)
+			.all(scope, Number(validationOnly)) as Array<{ position: number; questionId: string }>;
 		return rows.map(({ position, questionId }) => ({
 			event: this.eventAt(position),
 			question: this.get(scope, questionId),
@@ -790,6 +790,10 @@ export class QuestionRepository {
 			this.markRead(questionId, eventId);
 			return true;
 		});
+	}
+
+	private queueSignal(eventId: string): void {
+		this.database.prepare("INSERT OR IGNORE INTO question_signal(event_id) VALUES (?)").run(eventId);
 	}
 
 	private eventAt(position: number): QuestionEvent {

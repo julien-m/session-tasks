@@ -7,6 +7,7 @@ import { createMcpHandler } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import manifest from "../plugin.json" with { type: "json" };
 import { localCodexProjects } from "./codex-projects.ts";
+import { startCodexQuestionSignals } from "./codex-question-signal.ts";
 import { MAX_UPLOAD_BYTES } from "./contract.ts";
 import { createTaskMcp } from "./mcp-tools.ts";
 import { startQuestionAutoValidation } from "./question-auto-worker.ts";
@@ -27,6 +28,7 @@ const tasks = new TaskRepository(database);
 const projects = localCodexProjects();
 const service = new TaskService(tasks, Date.now, projects);
 const stopQuestionAutoValidation = startQuestionAutoValidation(service.questions);
+const stopQuestionSignals = startCodexQuestionSignals(database, manifest.version);
 const actions = new QuickActions(database, tasks, projects);
 const html = readFileSync(new URL("./tasks.html", import.meta.url), "utf8");
 const handler = createMcpHandler(() => createTaskMcp(service, html, manifest.version, actions), {
@@ -63,6 +65,7 @@ server.listen(port, HOST);
 
 const stop = () => {
 	stopQuestionAutoValidation();
+	stopQuestionSignals();
 	void handler.close().finally(() => {
 		server.closeAllConnections();
 		server.close(() => database.close());
