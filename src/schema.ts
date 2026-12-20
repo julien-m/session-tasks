@@ -3,6 +3,12 @@ import { MAX_BOARD_NOTE_BYTES } from "./contract.ts";
 
 export const MAX_STOP_PASSES = 3;
 
+export const BOARD_STOP_CHECKPOINT_SCHEMA = `CREATE TABLE IF NOT EXISTS board_stop_checkpoint (
+  scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
+  fingerprint TEXT NOT NULL CHECK(length(CAST(fingerprint AS BLOB))=64 AND instr(fingerprint,char(0))=0 AND fingerprint NOT GLOB '*[^0-9a-f]*'),
+  pass_count INTEGER NOT NULL CHECK(pass_count BETWEEN 0 AND ${MAX_STOP_PASSES})
+) STRICT;`;
+
 export const BOARD_PANEL_VIEW_SCHEMA = `CREATE TABLE IF NOT EXISTS board_panel_view (
   scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
   tab INTEGER NOT NULL CHECK(tab BETWEEN 0 AND 3),
@@ -150,11 +156,7 @@ CREATE TABLE IF NOT EXISTS board_resume_signal (
   PRIMARY KEY(scope,code_hash)
 ) STRICT;
 CREATE INDEX IF NOT EXISTS board_resume_signal_expiry ON board_resume_signal(expires_at);
-CREATE TABLE IF NOT EXISTS board_stop_checkpoint (
-  scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
-  fingerprint TEXT NOT NULL CHECK(length(CAST(fingerprint AS BLOB))=64 AND instr(fingerprint,char(0))=0 AND fingerprint NOT GLOB '*[^0-9a-f]*'),
-  pass_count INTEGER NOT NULL CHECK(pass_count BETWEEN 1 AND ${MAX_STOP_PASSES})
-) STRICT;
+${BOARD_STOP_CHECKPOINT_SCHEMA}
 CREATE TABLE IF NOT EXISTS board_finish_checkpoint (
   scope TEXT NOT NULL PRIMARY KEY REFERENCES board(scope) ON DELETE CASCADE,
   turn_id TEXT CHECK(length(CAST(turn_id AS BLOB)) BETWEEN 1 AND 256)

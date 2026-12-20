@@ -17,7 +17,7 @@ import {
 import { taskHook } from "../src/hook.ts";
 import { catalog } from "../src/messages.ts";
 import { openDatabase, TaskRepository } from "../src/repository.ts";
-import { MAX_STOP_PASSES, SCHEMA } from "../src/schema.ts";
+import { BOARD_STOP_CHECKPOINT_SCHEMA, MAX_STOP_PASSES, SCHEMA } from "../src/schema.ts";
 import { TaskService } from "../src/task-service.ts";
 
 const resources: Array<() => void> = [];
@@ -1277,6 +1277,113 @@ test("applies a project instruction only to current members, including after a c
 	expect(service.listInstructionEntries(other)[0]?.body).toBe(body);
 	service.removeInstructionEntry(owner, entryId, 2, true);
 	expect(service.listInstructionEntries(other)).toEqual([]);
+});
+
+test("a new turn only repeats Stop feedback when the pending board changes", () => {
+	const { service } = harness();
+	const chat = randomUUID();
+	const scope = service.bind(chat);
+	const add = (title: string) => service.create(scope, randomUUID(), taskInput.parse({ title }), "user");
+	const stop = (turnId: string, active = false) =>
+		taskHook(service, {
+			hook_event_name: "Stop",
+			session_id: chat,
+			turn_id: turnId,
+			stop_hook_active: active,
+		});
+	const startTurn = () => {
+		const turnId = randomUUID();
+		taskHook(service, { hook_event_name: "UserPromptSubmit", session_id: chat, turn_id: turnId });
+		return turnId;
+	};
+
+	const firstTurn = startTurn();
+	add("Pending task");
+	expect(stop(firstTurn)).toMatchObject({ decision: "block" });
+	expect(stop(firstTurn, true)).toEqual({});
+
+	const nextTurn = startTurn();
+	expect(stop(nextTurn)).toEqual({});
+	add("Task added during the next turn");
+	expect(stop(nextTurn)).toMatchObject({ decision: "block" });
+	expect(stop(nextTurn, true)).toEqual({});
+});
+
+test("asks for pending work and scheduled finish instructions in a single Stop continuation", () => {
+	const { service } = harness();
+	const chat = randomUUID();
+	const scope = service.bind(chat);
+	const turnId = randomUUID();
+	taskHook(service, { hook_event_name: "UserPromptSubmit", session_id: chat, turn_id: turnId });
+	service.create(scope, randomUUID(), taskInput.parse({ title: "Pending task" }), "user");
+	service.saveInstructionEntry(scope, {
+		entryId: randomUUID(),
+		expectedRevision: 0,
+		body: "Review the handoff.",
+		permanent: false,
+		moments: ["finish"],
+	});
+	const stop = (active = false) =>
+		taskHook(service, {
+			hook_event_name: "Stop",
+			session_id: chat,
+			turn_id: turnId,
+			stop_hook_active: active,
+		});
+
+	expect(stop()).toMatchObject({
+		decision: "block",
+		reason: expect.stringMatching(/Check the Session Tasks list\..*moment="finish"/u),
+	});
+	expect(stop(true)).toEqual({});
+});
+
+test("retains a legacy board snapshot and gives a new turn the full pending work budget", () => {
+	const folder = mkdtempSync(join(tmpdir(), "session-tasks-stop-budget-"));
+	resources.push(() => rmSync(folder, { recursive: true, force: true }));
+	const path = join(folder, "tasks.sqlite3");
+	const initial = openDatabase(path);
+	initial.exec(`
+		DROP TABLE board_stop_checkpoint;
+		${BOARD_STOP_CHECKPOINT_SCHEMA.replace("pass_count BETWEEN 0", "pass_count BETWEEN 1")}
+	`);
+	const chat = randomUUID();
+	const initialService = new TaskService(new TaskRepository(initial));
+	const scope = initialService.bind(chat);
+	initialService.create(scope, randomUUID(), taskInput.parse({ title: "Existing task" }), "user");
+	expect(taskHook(initialService, { hook_event_name: "Stop", session_id: chat })).toMatchObject({
+		decision: "block",
+	});
+	initial.close();
+
+	const { service } = harness(path);
+	const add = (title: string) => service.create(scope, randomUUID(), taskInput.parse({ title }), "user");
+	const stop = (turnId: string, active = false) =>
+		taskHook(service, {
+			hook_event_name: "Stop",
+			session_id: chat,
+			turn_id: turnId,
+			stop_hook_active: active,
+		});
+	service.saveInstructionEntry(scope, {
+		entryId: randomUUID(),
+		expectedRevision: 0,
+		body: "Review the handoff.",
+		permanent: false,
+		moments: ["finish"],
+	});
+	const turnId = randomUUID();
+	taskHook(service, { hook_event_name: "UserPromptSubmit", session_id: chat, turn_id: turnId });
+	const finishOnly = stop(turnId);
+	expect(finishOnly).toMatchObject({ decision: "block", reason: expect.stringContaining('moment="finish"') });
+	expect(JSON.stringify(finishOnly)).not.toContain("Check the Session Tasks list.");
+
+	for (let pass = 0; pass < MAX_STOP_PASSES; pass += 1) {
+		add(`Task created during continuation ${pass}`);
+		expect(stop(turnId, true)).toMatchObject({ decision: "block" });
+	}
+	add("Task after the budget is spent");
+	expect(stop(turnId, true)).toEqual({});
 });
 
 test("filters instructions by lifecycle event and allows one finish pass per turn", () => {
