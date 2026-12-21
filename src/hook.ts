@@ -91,34 +91,32 @@ export function taskHook(service: TaskService, input: unknown): object {
 	}
 	if (event.hook_event_name === "Stop") {
 		const pending = service.checkpointStop(scope, event.stop_hook_active === true);
-		if (!pending) {
-			if (
-				!service.listInstructionEntries(scope, false, false, "finish").length ||
-				!service.checkpointFinish(scope, event.turn_id)
-			) {
-				service.questions.finishAutoValidationHold(scope, event.turn_id);
-				return {};
-			}
-			return {
-				decision: "block",
-				reason: `Before closing this turn, read session_tasks_instructions with scope=${scope} and moment="finish". Apply the relevant finish instructions once. ${stopContinuation} ${workBoundaries}`,
-			};
+		const finishDue =
+			service.listInstructionEntries(scope, false, false, "finish").length > 0 &&
+			service.checkpointFinish(scope, event.turn_id);
+		if (!pending && !finishDue) {
+			service.questions.finishAutoValidationHold(scope, event.turn_id);
+			return {};
 		}
+		// Codex displays one Hook feedback message for each block, so combine work due at this Stop.
 		return {
 			decision: "block",
 			reason: [
-				`Session Tasks scope=${scope}.`,
+				pending ? `Session Tasks scope=${scope}.` : "",
+				pending ? resumeWork : "",
+				pending ? pendingReview(pending) : "",
+				pending?.pendingQuestions ? questionReview : "",
+				finishDue
+					? `Before closing this turn, read session_tasks_instructions with scope=${scope} and moment="finish". Apply the relevant finish instructions once.`
+					: "",
 				stopContinuation,
-				resumeWork,
 				workBoundaries,
-				pendingReview(pending),
-				pending.pendingQuestions ? questionReview : "",
 			]
 				.filter(Boolean)
 				.join(" "),
 		};
 	}
-	service.clearStopCheckpoint(scope);
+	service.resetStopPassCount(scope);
 	if (!event.turn_id) service.clearFinishCheckpoint(scope);
 	const counts = service.list(scope).counts;
 	const workLeft = counts.queued + counts.running;

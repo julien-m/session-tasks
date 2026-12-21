@@ -371,8 +371,9 @@ export class TaskService {
 		);
 	}
 
-	clearStopCheckpoint(scope: string): void {
-		this.store.clearStopCheckpoint(scope);
+	/** Starts a new Stop pass budget while keeping the last reported board snapshot. */
+	resetStopPassCount(scope: string): void {
+		this.store.resetStopPassCount(scope);
 	}
 
 	clearFinishCheckpoint(scope: string): void {

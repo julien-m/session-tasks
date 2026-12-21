@@ -48,7 +48,13 @@ import {
 	QUESTION_CHAT_PROMPT_SCHEMA,
 	QUESTION_SCHEMA,
 } from "./questions-schema.ts";
-import { BOARD_NOTES_SCHEMA, BOARD_PANEL_VIEW_SCHEMA, MAX_STOP_PASSES, SCHEMA } from "./schema.ts";
+import {
+	BOARD_NOTES_SCHEMA,
+	BOARD_PANEL_VIEW_SCHEMA,
+	BOARD_STOP_CHECKPOINT_SCHEMA,
+	MAX_STOP_PASSES,
+	SCHEMA,
+} from "./schema.ts";
 
 const storedManualCheck = z.object({ userCheck: manualCheck }).strict();
 
@@ -198,12 +204,39 @@ function migrateCommentReformulations(database: DatabaseSync): void {
 	}
 }
 
+/** Permit a retained snapshot to carry zero passes at the start of a turn. */
+function migrateStopCheckpointBudget(database: DatabaseSync): void {
+	const hasLegacyConstraint = () =>
+		database
+			.prepare("SELECT 1 FROM sqlite_schema WHERE name='board_stop_checkpoint' AND instr(sql,?)>0")
+			.get(`pass_count BETWEEN 1 AND ${MAX_STOP_PASSES}`);
+	if (!hasLegacyConstraint()) return;
+	database.exec("BEGIN IMMEDIATE");
+	try {
+		// Another hook process may have upgraded this table while we waited for the lock.
+		if (hasLegacyConstraint())
+			database.exec(`
+				ALTER TABLE board_stop_checkpoint RENAME TO board_stop_checkpoint_previous;
+				${BOARD_STOP_CHECKPOINT_SCHEMA}
+				INSERT INTO board_stop_checkpoint(scope,fingerprint,pass_count)
+					SELECT scope,fingerprint,pass_count FROM board_stop_checkpoint_previous;
+				DROP TABLE board_stop_checkpoint_previous;
+			`);
+		database.exec("COMMIT");
+	} catch (error) {
+		database.exec("ROLLBACK");
+		database.close();
+		throw error;
+	}
+}
+
 /** Opens a private SQLite database and initializes its schema. */
 export function openDatabase(path: string): DatabaseSync {
 	if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 	const database = new DatabaseSync(path, { enableForeignKeyConstraints: true });
 	database.exec("PRAGMA busy_timeout=2500; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;");
 	database.exec(SCHEMA);
+	migrateStopCheckpointBudget(database);
 	migrateQuestionCancellations(database);
 	database.exec(QUESTION_SCHEMA);
 	guardQuestionEventRevisions(database);
@@ -469,8 +502,11 @@ export class TaskRepository {
 			.run(formatted, scope, note.revision, note.body);
 	}
 
-	clearStopCheckpoint(scope: string): void {
-		this.database.prepare("DELETE FROM board_stop_checkpoint WHERE scope=?").run(scope);
+	/** Keeps the previous snapshot as the baseline without charging it to the new turn. */
+	resetStopPassCount(scope: string): void {
+		this.database
+			.prepare("UPDATE board_stop_checkpoint SET pass_count=0 WHERE scope=? AND pass_count>0")
+			.run(scope);
 	}
 
 	clearFinishCheckpoint(scope: string): void {
@@ -493,12 +529,11 @@ export class TaskRepository {
 		continuation: boolean,
 	): { pendingComments: boolean; pendingEdits: boolean; pendingQuestions?: true } | undefined {
 		return this.write(() => {
-			const previous = continuation
-				? (this.database
-						.prepare("SELECT fingerprint,pass_count FROM board_stop_checkpoint WHERE scope=?")
-						.get(scope) as { fingerprint: string; pass_count: number } | undefined)
-				: undefined;
-			const passes = previous?.pass_count ?? 0;
+			// Compare with the last reported snapshot even on the first Stop of a new turn.
+			const previous = this.database
+				.prepare("SELECT fingerprint,pass_count FROM board_stop_checkpoint WHERE scope=?")
+				.get(scope) as { fingerprint: string; pass_count: number } | undefined;
+			const passes = continuation ? (previous?.pass_count ?? 0) : 0;
 			if (passes >= MAX_STOP_PASSES) return undefined;
 
 			const digest = createHash("sha256");
@@ -526,7 +561,8 @@ export class TaskRepository {
 			const pendingQuestions = addReferences("questions", `${pendingQuestionEvents} ORDER BY e.position`);
 			if (!pendingTasks && !pendingComments && !pendingEdits && !pendingQuestions) {
 				// Another Stop hook can keep the same turn active after this board drains.
-				if (!continuation) this.clearStopCheckpoint(scope);
+				if (!continuation)
+					this.database.prepare("DELETE FROM board_stop_checkpoint WHERE scope=?").run(scope);
 				return undefined;
 			}
 			const fingerprint = digest.digest("hex");
