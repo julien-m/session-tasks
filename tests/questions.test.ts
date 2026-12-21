@@ -31,7 +31,7 @@ test("uses the saved question number and normalizes a matching prefix", () => {
 	);
 });
 
-test("automatically selects only eligible recommendations in the opted-in chat after the deadline", () => {
+test("saves any recommended choice in the opted-in chat and retains it for review", () => {
 	const db = openDatabase(":memory:");
 	try {
 		const repository = new TaskRepository(db);
@@ -65,13 +65,13 @@ test("automatically selects only eligible recommendations in the opted-in chat a
 		db.prepare("DELETE FROM question_auto_candidate WHERE question_id=?").run(legacy.id);
 		questionStore.setAutoValidation(scope, true);
 		expect(questionStore.get(scope, existing.id).autoValidationDueAt).toBe(now + questionAutoDelayMs);
-		expect(questionStore.get(scope, legacy.id).autoValidationDueAt).toBeUndefined();
+		expect(questionStore.get(scope, legacy.id).autoValidationDueAt).toBe(now + questionAutoDelayMs);
 		questionStore.savePanelFilter(scope, "automatic");
 		expect(questionStore.readPanelFilter(scope)).toBe("automatic");
 		expect(questionStore.readPanelFilter(other)).toBe("all");
 		expect(questionStore.autoValidationEnabled(other)).toBe(false);
 		const otherQuestion = questionStore.add(other, randomUUID(), input);
-		const { autoValidation, ...manualInput } = input;
+		const manualInput = { ...input, autoValidation: undefined };
 		const sensitive = questionStore.add(scope, randomUUID(), {
 			...manualInput,
 			title: "Qui peut exporter les documents ?",
@@ -80,10 +80,12 @@ test("automatically selects only eligible recommendations in the opted-in chat a
 			...input,
 			title: "Quel libellé pour le choix des droits de suppression ?",
 		});
-		expect(
-			questionInput.safeParse({ ...input, autoValidation: { ...autoValidation, category: "permissions" } })
-				.success,
-		).toBe(false);
+		const free = questionStore.add(
+			scope,
+			randomUUID(),
+			questionInput.parse({ title: "Quelle est la référence du dossier ?", options: [] }),
+		);
+
 		const scheduled = questionStore.add(scope, randomUUID(), input);
 		expect(scheduled.autoValidationDueAt).toBe(now + questionAutoDelayMs);
 		const overridden = questionStore.add(scope, randomUUID(), input);
@@ -115,18 +117,29 @@ test("automatically selects only eligible recommendations in the opted-in chat a
 			automatic: true,
 			decision: { kind: "validate", automatic: true, option: 2, body: null },
 			events: [{ kind: "validate", automatic: true }],
-			autoValidationReason: autoValidation?.reason,
 		});
 		expect(questionStore.list(scope, "automatic", Number.MAX_SAFE_INTEGER).items.map(({ id }) => id)).toEqual(
-			[scheduled.id, existing.id],
+			[scheduled.id, misclassified.id, sensitive.id, legacy.id, existing.id],
 		);
 		expect(questionStore.list(scope, "manual", Number.MAX_SAFE_INTEGER).items.map(({ id }) => id)).toEqual([
 			overridden.id,
 		]);
-		for (const { id } of [legacy, sensitive, misclassified, discussed, deferred, edited]) {
+		for (const { id } of [free, discussed, deferred, edited]) {
 			expect(questionStore.get(scope, id)).toMatchObject({ status: "pending", decision: null });
 		}
 		expect(questionStore.get(other, otherQuestion.id).status).toBe("pending");
+		const firstPage = questionStore.pendingPage(scope, true);
+		const nextPage =
+			firstPage.nextAfter === null ? [] : questionStore.pendingPage(scope, true, firstPage.nextAfter).pending;
+		const automaticUpdate = [...firstPage.pending, ...nextPage].find(
+			({ question }) => question.id === sensitive.id,
+		);
+		expect(automaticUpdate?.event).toMatchObject({ automatic: true, option: 2 });
+		if (!automaticUpdate) throw new Error("Missing automatic decision");
+		questionStore.ack(scope, sensitive.id, automaticUpdate.event.id);
+		expect(questionStore.list(scope, "automatic", Number.MAX_SAFE_INTEGER).items).toContainEqual(
+			expect.objectContaining({ id: sensitive.id, automatic: true }),
+		);
 		const reopened = questionStore.userEvent(scope, scheduled.id, randomUUID(), answer.lifecycle, {
 			kind: "reopen",
 		});

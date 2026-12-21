@@ -2,10 +2,10 @@
 const EN = {
 	tab: "Questions",
 	filterGroup: "Filter questions",
-	filters: { all: "All", pending: "To answer", validated: "Answered", automatic: "Auto-validated" },
+	filters: { all: "All", pending: "To answer", validated: "Answered", automatic: "To review" },
 	automatic: "Auto-validated",
-	autoToggle: "Validate simple choices automatically in this chat",
-	autoHelp: "Eligible choices about wording, labels or visual order. Delay: 60 seconds.",
+	autoToggle: "Answer automatically with the recommendations",
+	autoHelp: "Session Tasks saves each recommended choice after 60 seconds. Find the answers under To review.",
 	autoAt: "Automatic validation at",
 	autoSaveError: "The automatic validation setting could not be saved.",
 	autoSkip: "Keep open for a manual answer",
@@ -56,10 +56,11 @@ const EN = {
 const FR: typeof EN = {
 	tab: "Questions",
 	filterGroup: "Filtrer les questions",
-	filters: { all: "Toutes", pending: "À renseigner", validated: "Renseignées", automatic: "Auto-validées" },
+	filters: { all: "Toutes", pending: "À renseigner", validated: "Renseignées", automatic: "À vérifier" },
 	automatic: "Auto-validée",
-	autoToggle: "Valider automatiquement les choix simples dans ce chat",
-	autoHelp: "Choix éligibles de libellé, de formulation ou d’ordre visuel. Délai de 60 secondes.",
+	autoToggle: "Répondre automatiquement avec les recommandations",
+	autoHelp:
+		"Session Tasks enregistre chaque choix recommandé après 60 secondes. Retrouve les réponses dans À vérifier.",
 	autoAt: "Validation automatique à",
 	autoSaveError: "Impossible de mémoriser le réglage d’auto-validation.",
 	autoSkip: "Garder pour une réponse manuelle",

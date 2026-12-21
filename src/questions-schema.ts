@@ -123,6 +123,9 @@ CREATE TABLE IF NOT EXISTS question_auto_settings (
   enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)),
   auto_filter INTEGER NOT NULL DEFAULT 0 CHECK(auto_filter IN (0,1))
 ) STRICT;
+CREATE TABLE IF NOT EXISTS question_auto_deferred (
+  question_id TEXT NOT NULL PRIMARY KEY REFERENCES question(id) ON DELETE CASCADE
+) STRICT;
 CREATE TABLE IF NOT EXISTS question_auto_candidate (
   question_id TEXT NOT NULL PRIMARY KEY REFERENCES question(id) ON DELETE CASCADE,
   category TEXT CHECK(category IN ('label','wording','visual_order')),

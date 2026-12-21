@@ -29,39 +29,7 @@ export const questionInput = z
 		({ options, recommendation }) =>
 			options.length === 0 ? !recommendation : !!recommendation && recommendation.option <= options.length,
 		"Questions with choices need a valid recommendation and reason.",
-	)
-	.refine(
-		({ autoValidation, options }) => !autoValidation || options.length >= 2,
-		"Automatic validation needs at least two eligible choices.",
 	);
-
-const presentationalTitles = {
-	label: /\b(label|libelle|titre|title|caption|intitule)\b/u,
-	wording: /\b(wording|copy|text|texte|formulation|redaction|phrase|consigne)\b/u,
-	visual_order: /\b(visual order|display order|layout|ordre visuel|ordre d.affichage|disposition)\b/u,
-} satisfies Record<(typeof questionAutoCategories)[number], RegExp>;
-const consequentialTerms =
-	/\b(acces|access|permissions?|droits?|roles?|autoris\w*|authenti\w*|secur\w*|security|credentials?|tokens?|secret\w*|api|contracts?|contrats?|architectur\w*|schemas?|migrat\w*|database\w*|bases? de donnees|regles? metier|business rules?|billing|factur\w*|pric\w*|tarif\w*|paiements?|payment\w*|supprimer|suppression\w*|effacer|effacement|destruction\w*|detruire|delet\w*|destroy\w*|destructive|retention)\b/u;
-
-const normalizePresentation = (value: string): string =>
-	value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-
-/** Adds a conservative French/English check to the assistant's classification. */
-export function eligibleAutoValidation(input: z.output<typeof questionInput>): boolean {
-	if (!input.autoValidation || !input.recommendation) return false;
-	const title = normalizePresentation(input.title);
-	if (!presentationalTitles[input.autoValidation.category].test(title)) return false;
-	const text = [
-		input.title,
-		input.context,
-		input.recommendation.reason,
-		input.autoValidation.reason,
-		...input.options.flatMap(({ label, description }) => [label, description]),
-	]
-		.filter(Boolean)
-		.join(" ");
-	return !consequentialTerms.test(normalizePresentation(text));
-}
 
 export const questionFilter = z.enum(["all", "pending", "validated", "automatic"]);
 export type QuestionFilter = z.infer<typeof questionFilter>;
@@ -185,7 +153,7 @@ export interface QuestionPage {
 }
 export const questionWake = "Session Tasks: Questions";
 export const questionAutoAuthoring =
-	"Offer autoValidation only when every option changes a local user-facing label, wording, or visual order and reverting the choice will require only an isolated edit. Name that presentation change explicitly in the title and give the specific reason in autoValidation.reason. Omit autoValidation for any uncertain, cross-task or consequential decision, including permissions, destructive actions, security, stored data, rules, contracts, pricing, or architecture. Only the user's session setting can authorize timed automatic validation. An explicit request to apply recommendations is handled as a user-directed answer in Questions. If the saved question has autoValidationDueAt, disclose that the recommended choice will be picked after the delay unless the user intervenes. Wait for the saved decision before acting on it. A decision marked automatic is a local choice under that setting, never evidence of further human approval.";
+	"Save the recommendation with its one-based option position. The plugin can record that recommendation automatically for any question with a saved recommendation when enabled in its owning chat. If the saved question has autoValidationDueAt, disclose that the plugin will record the recommended choice after the delay unless the user intervenes. Review the saved decision when notified. Automatic validation records a choice for later review and does not provide any separate human approval required to execute it.";
 export const questionAuthoring = [
 	"Write the saved question in the user's language so it makes sense without the chat or planning document. Give it a short title that names the decision in product language. Include an existing lot or item reference only when it helps the reader locate the work.",
 	"In context, write one short narrative paragraph. Start with a concrete situation: who is trying to do what, and what happens or is at stake. Then say exactly what the user needs to decide. In the same paragraph, say which choice you recommend, why, and what that choice lets proceed or leaves blocked. Use everyday language and explain any term essential to making the decision.",

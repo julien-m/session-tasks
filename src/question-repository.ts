@@ -5,7 +5,6 @@ import type { z } from "zod";
 import { TaskError } from "./contract.ts";
 import {
 	CHAT_ANSWER_PROMPT_LIMIT,
-	eligibleAutoValidation,
 	type QuestionDetail,
 	type QuestionEvent,
 	type QuestionFilter,
@@ -134,18 +133,13 @@ export class QuestionRepository {
 	setAutoValidation(scope: string, enabled: boolean): void {
 		this.assertScope(scope);
 		this.write(() => {
-			const wasEnabled = this.autoValidationEnabled(scope);
 			this.database
 				.prepare(`INSERT INTO question_auto_settings(scope,enabled) VALUES (?,?)
 				ON CONFLICT(scope) DO UPDATE SET enabled=excluded.enabled`)
 				.run(scope, Number(enabled));
-			if (enabled && !wasEnabled) this.scheduleExistingQuestions(scope, this.now() + questionAutoDelayMs);
-			if (!enabled) {
-				this.database
-					.prepare(`INSERT OR IGNORE INTO question_auto_candidate
-					SELECT a.question_id,a.category,a.reason FROM question_auto_validation a
-					JOIN question q ON q.id=a.question_id WHERE q.scope=? AND a.event_id IS NULL`)
-					.run(scope);
+			if (enabled) {
+				this.scheduleQuestions(scope, this.now() + questionAutoDelayMs);
+			} else {
 				this.database
 					.prepare(`DELETE FROM question_auto_validation WHERE event_id IS NULL
 					AND question_id IN (SELECT id FROM question WHERE scope=?)`)
@@ -154,23 +148,17 @@ export class QuestionRepository {
 		});
 	}
 
-	private saveAutoCandidate(id: string, eligibility?: Input["autoValidation"]): void {
-		this.database
-			.prepare(`INSERT INTO question_auto_candidate VALUES (?,?,?)
-			ON CONFLICT(question_id) DO UPDATE SET category=excluded.category,reason=excluded.reason`)
-			.run(id, eligibility?.category ?? null, eligibility?.reason ?? null);
-	}
-
-	private scheduleExistingQuestions(scope: string, deadline: number): void {
+	private scheduleQuestions(scope: string, deadline: number, questionId?: string): void {
+		// The legacy category is kept for compatibility with existing databases.
+		// The saved recommendation, rather than presentation metadata, controls eligibility.
 		this.database
 			.prepare(`INSERT OR IGNORE INTO question_auto_validation(question_id,due_at,category,reason)
-			SELECT q.id,?,c.category,c.reason FROM managed_question q
-			JOIN question_auto_candidate c ON c.question_id=q.id
-			WHERE q.scope=? AND q.status='pending' AND q.archived=0 AND q.revision=0 AND q.lifecycle=0
-			AND q.recommended_option IS NOT NULL AND c.category IS NOT NULL AND NOT EXISTS (
-				SELECT 1 FROM question_event e WHERE e.question_id=q.id AND e.kind='follow_up'
-			)`)
-			.run(deadline, scope);
+			SELECT q.id,?,'wording',substr(q.reason,1,500) FROM managed_question q
+			WHERE q.scope=? AND (? IS NULL OR q.id=?) AND q.status='pending' AND q.archived=0
+			AND q.recommended_option IS NOT NULL AND q.revision=0 AND q.lifecycle=0
+			AND NOT EXISTS (SELECT 1 FROM question_auto_deferred d WHERE d.question_id=q.id)
+			AND NOT EXISTS (SELECT 1 FROM question_event e WHERE e.question_id=q.id AND e.kind='follow_up')`)
+			.run(deadline, scope, questionId ?? null, questionId ?? null);
 	}
 
 	deferAutoValidation(scope: string, questionId: string, lifecycle: number, revision = 0): QuestionDetail {
@@ -179,7 +167,7 @@ export class QuestionRepository {
 			if (current.lifecycle !== lifecycle || (current.revision ?? 0) !== revision)
 				throw new TaskError("conflict");
 			if (current.archived || current.status !== "pending") throw new TaskError("invalid_state");
-			this.saveAutoCandidate(questionId);
+			this.database.prepare("INSERT OR IGNORE INTO question_auto_deferred VALUES (?)").run(questionId);
 			this.database
 				.prepare("DELETE FROM question_auto_validation WHERE question_id=? AND event_id IS NULL")
 				.run(questionId);
@@ -257,7 +245,7 @@ export class QuestionRepository {
 	get(scope: string, questionId: string, before = Number.MAX_SAFE_INTEGER): QuestionDetail {
 		const row = this.database
 			.prepare(`SELECT ${columns}, context, recommended_option AS recommendedOption, reason,
-				(SELECT reason FROM question_auto_validation WHERE question_id=q.id) AS autoReason
+				(SELECT reason FROM question_auto_validation WHERE question_id=q.id AND reason<>substr(q.reason,1,500)) AS autoReason
 			FROM managed_question q WHERE id=? AND scope=?`)
 			.get(questionId, scope) as
 			| (SummaryRow &
@@ -311,14 +299,8 @@ export class QuestionRepository {
 				for (const [index, option] of input.options.entries()) {
 					insert.run(questionId, index + 1, option.label, option.description ?? null);
 				}
-				const eligibility = eligibleAutoValidation(input) ? input.autoValidation : undefined;
-				this.saveAutoCandidate(questionId, eligibility);
-				if (eligibility && this.autoValidationEnabled(scope)) {
-					this.database
-						.prepare(`INSERT INTO question_auto_validation(question_id,due_at,category,reason)
-							VALUES (?,?,?,?)`)
-						.run(questionId, createdAt + questionAutoDelayMs, eligibility.category, eligibility.reason);
-				}
+				if (input.recommendation && this.autoValidationEnabled(scope))
+					this.scheduleQuestions(scope, createdAt + questionAutoDelayMs, questionId);
 			}
 			const saved = this.get(scope, questionId);
 			if (
