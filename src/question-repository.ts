@@ -379,7 +379,9 @@ export class QuestionRepository {
 							: undefined,
 				};
 				previous = JSON.stringify(prior);
-				if (previous === JSON.stringify(input.question)) return question;
+				// Only compare fields stored on the card. Authoring metadata is transient.
+				const { title, context, options, recommendation } = input.question;
+				if (previous === JSON.stringify({ title, context, options, recommendation })) return question;
 				// An option recorded in a prior decision retains its label and position after reopening.
 				const used = this.database
 					.prepare("SELECT DISTINCT option FROM question_event WHERE question_id=? AND option IS NOT NULL")

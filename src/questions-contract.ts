@@ -22,13 +22,20 @@ export const questionInput = z
 		title: shortText,
 		context: questionText.optional(),
 		options: z.array(questionOption).max(12),
+		missingInformation: shortText
+			.optional()
+			.describe(
+				"Only for an unknown fact the user must supply. Name the missing fact. Never use for a decision or permission.",
+			),
 		recommendation: z.object({ option: z.number().int().min(1).max(12), reason: questionText }).optional(),
 		autoValidation: z.object({ category: z.enum(questionAutoCategories), reason: shortText }).optional(),
 	})
 	.refine(
-		({ options, recommendation }) =>
-			options.length === 0 ? !recommendation : !!recommendation && recommendation.option <= options.length,
-		"Questions with choices need a valid recommendation and reason.",
+		({ options, recommendation, missingInformation, autoValidation }) =>
+			options.length === 0
+				? !!missingInformation && !recommendation && !autoValidation
+				: !missingInformation && !!recommendation && recommendation.option <= options.length,
+		"Supply a concrete option and recommendation with a valid one-based option and reason. Only for a missing fact, specify missingInformation with empty options and omit recommendation and autoValidation.",
 	);
 
 export const questionFilter = z.enum(["all", "pending", "validated", "automatic"]);
@@ -154,10 +161,13 @@ export interface QuestionPage {
 export const questionWake = "Session Tasks: Questions";
 export const questionAutoAuthoring =
 	"Save the recommendation with its one-based option position. The plugin can record that recommendation automatically for any question with a saved recommendation when enabled in its owning chat. If the saved question has autoValidationDueAt, disclose that the plugin will record the recommended choice after the delay unless the user intervenes. Review the saved decision when notified. Automatic validation records a choice for later review and does not provide any separate human approval required to execute it.";
+export const questionDecisionRule =
+	"Every decision, including permissions and approvals, requires at least one selectable proposal in options and a matching recommendation with a one-based option and a reason. Verify the saved recommendedOption, label and reason. Only when the user must supply a fact you cannot determine or propose, name it in missingInformation, explain what it unlocks in context, send empty options and omit recommendation and autoValidation.";
 export const questionAuthoring = [
+	questionDecisionRule,
 	"Write the saved question in the user's language so it makes sense without the chat or planning document. Give it a short title that names the decision in product language. Include an existing lot or item reference only when it helps the reader locate the work.",
-	"In context, write one short narrative paragraph. Start with a concrete situation: who is trying to do what, and what happens or is at stake. Then say exactly what the user needs to decide. In the same paragraph, say which choice you recommend, why, and what that choice lets proceed or leaves blocked. Use everyday language and explain any term essential to making the decision.",
-	"Use observed facts when known. Introduce a hypothetical example with 'If' or the equivalent in the user's language and say what remains uncertain when it affects the decision. For a simple information request, name the missing information and say what it unlocks. Omit a recommendation if there are no choices.",
+	"In context, write one short narrative paragraph. Start with a concrete situation: who is trying to do what, and what happens or is at stake. Then say exactly what the user needs to decide. For a decision, in the same paragraph, say which choice you recommend, why, and what that choice lets proceed or leaves blocked. Use everyday language and explain any term essential to making the decision.",
+	"Use observed facts when known. Introduce a hypothetical example with 'If' or the equivalent in the user's language and say what remains uncertain when it affects the decision.",
 	"Keep choice labels short. In each option description, explain what would concretely change and the main trade-off. Recommend one of the stated choices without silently combining or broadening them. Select that same choice in recommendation and keep its specific reason.",
 	"When presenting a saved question in chat, show the title in bold, then the same paragraph, then any choices the reader needs. Use the paragraph as written in context instead of replacing it with a checklist or a reference to the plan. Prefix the displayed title with Q and the returned position (for example Q85 · Title). Use that same number when referring to the question later.",
 ].join(" ");

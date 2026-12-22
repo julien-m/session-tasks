@@ -14,6 +14,7 @@ import {
 	questionAutoDelayMs,
 	questionChatAnswer,
 	questionInput,
+	questionManagement,
 	questionWake,
 } from "../src/questions-contract.ts";
 import { openDatabase, TaskRepository } from "../src/repository.ts";
@@ -29,6 +30,53 @@ test("uses the saved question number and normalizes a matching prefix", () => {
 	expect(formatQuestionTitle({ position: 85, title: "Q850 · Décision liée" })).toBe(
 		"Q85 · Q850 · Décision liée",
 	);
+});
+
+test("requires a selectable recommendation on decision creation and edit", () => {
+	const title = "Autoriser la migration ?";
+	const options = [{ label: "Reporter" }, { label: "Lancer sur la copie" }];
+	const recommendation = { option: options.length, reason: "La copie permet de vérifier le résultat." };
+	const decision = { title, options, recommendation };
+	const missingInformation = "Référence attribuée par le client";
+	const information = { title: "Quelle référence ?", options: [], missingInformation };
+	for (const question of [
+		{ title, context: "Je recommande de reporter.", options: [] },
+		{ title, options },
+		{ ...decision, recommendation: { ...recommendation, option: options.length + 1 } },
+		{ ...decision, recommendation: { ...recommendation, reason: " " } },
+		{ ...decision, missingInformation },
+		{ ...information, missingInformation: " " },
+		{ ...information, recommendation },
+		{ ...information, autoValidation: { category: "label", reason: "Titre" } },
+	]) {
+		expect(questionInput.safeParse(question).success).toBe(false);
+		expect(questionManagement.safeParse({ kind: "edit", question }).success).toBe(false);
+	}
+	for (const question of [decision, information]) {
+		expect(questionInput.parse(question)).toEqual(question);
+		expect(questionManagement.parse({ kind: "edit", question })).toMatchObject({ question });
+	}
+});
+
+test("resubmitting the same missing fact preserves the saved revision", () => {
+	const db = openDatabase(":memory:");
+	try {
+		const service = new TaskService(new TaskRepository(db));
+		const scope = service.bind(randomUUID());
+		const question = questionInput.parse({
+			title: "Quelle référence ?",
+			options: [],
+			missingInformation: "Référence client",
+		});
+		const saved = service.questions.add(scope, randomUUID(), question);
+		const edit = questionManagement.parse({ kind: "edit", question });
+		expect(service.questions.manage(scope, saved.id, saved.revision ?? 0, saved.lifecycle, edit)).toEqual(
+			saved,
+		);
+		expect(service.questions.changes(scope, saved.id, Number.MAX_SAFE_INTEGER).items).toHaveLength(0);
+	} finally {
+		db.close();
+	}
 });
 
 test("saves any recommended choice in the opted-in chat and retains it for review", () => {
@@ -83,7 +131,11 @@ test("saves any recommended choice in the opted-in chat and retains it for revie
 		const free = questionStore.add(
 			scope,
 			randomUUID(),
-			questionInput.parse({ title: "Quelle est la référence du dossier ?", options: [] }),
+			questionInput.parse({
+				title: "Quelle est la référence du dossier ?",
+				options: [],
+				missingInformation: "Référence du dossier",
+			}),
 		);
 
 		const scheduled = questionStore.add(scope, randomUUID(), input);
@@ -338,7 +390,11 @@ test("paginates unread validations in the owner board without marking them read"
 		const q = service.questions;
 		const owner = service.bind(randomUUID());
 		const other = service.bind(randomUUID());
-		const card = questionInput.parse({ title: "Quel titre ?", options: [] });
+		const card = questionInput.parse({
+			title: "Quel titre ?",
+			options: [],
+			missingInformation: "Titre fourni par le client",
+		});
 		const addValidation = (scope: string) => {
 			const question = q.add(scope, randomUUID(), card);
 			const eventId = randomUUID();
@@ -370,7 +426,11 @@ test("sends one wake for an owner without acknowledging its validations", async 
 	const source = service.bind(randomUUID());
 	const turnId = randomUUID();
 	const prompt = "Je choisis le nouveau titre";
-	const card = questionInput.parse({ title: "Quel titre ?", options: [] });
+	const card = questionInput.parse({
+		title: "Quel titre ?",
+		options: [],
+		missingInformation: "Titre fourni par le client",
+	});
 	const initial = [q.add(owner, randomUUID(), card), q.add(owner, randomUUID(), card)];
 	for (let index = 0; index < 5; index++) {
 		const older = q.add(owner, randomUUID(), card);
@@ -655,7 +715,11 @@ test("migrates active receipts without dropping the existing fingerprint", () =>
 			const card = service.questions.add(
 				scope,
 				questionId,
-				questionInput.parse({ title: "Quel titre ?", options: [] }),
+				questionInput.parse({
+					title: "Quel titre ?",
+					options: [],
+					missingInformation: "Titre fourni par le client",
+				}),
 			);
 			service.questions.userEvent(scope, questionId, legacyId, card.lifecycle, {
 				kind: "follow_up",
@@ -702,7 +766,11 @@ test("repairs an incomplete v4 receipt table and preserves existing receipts and
 		const owner = service.bind(randomUUID());
 		const turnId = randomUUID();
 		const prompt = "Utilise ce libellé pour la fiche.";
-		const input = questionInput.parse({ title: "Quel libellé ?", options: [] });
+		const input = questionInput.parse({
+			title: "Quel libellé ?",
+			options: [],
+			missingInformation: "Libellé officiel",
+		});
 		const previous = service.questions.add(owner, randomUUID(), input);
 		const saved = service.questions.userEvent(
 			owner,
@@ -886,7 +954,9 @@ test("validates an exact chat batch atomically and names missing choices without
 					questionInput.parse({
 						title,
 						options: index === 2 ? [] : [{ label: "Oui" }, { label: "Non" }],
-						...(index < 2 ? { recommendation: { option: 1, reason: "Conserve le comportement." } } : {}),
+						...(index < 2
+							? { recommendation: { option: 1, reason: "Conserve le comportement." } }
+							: { missingInformation: "Fuseau local du client" }),
 					}),
 				),
 		);

@@ -51,6 +51,7 @@ import {
 	questionAutoAuthoring,
 	questionBatchAnswer,
 	questionChatAnswer,
+	questionDecisionRule,
 	questionEventId,
 	questionFilter,
 	questionFollowUpAnswer,
@@ -307,7 +308,7 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_add",
-		`Before asking any question that expects a user answer, save it in this chat. Supply a UUIDv4 and reuse it on retry. Options can be empty for free text; otherwise give the recommended one-based option and why. Tell the user it is in Session Tasks → Questions. ${questionAuthoring} ${questionAutoAuthoring}`,
+		`Before asking any question that expects a user answer, save it in this chat. Supply a UUIDv4 and reuse it on retry. Tell the user it is in Session Tasks → Questions. ${questionAuthoring} ${questionAutoAuthoring}`,
 		question.extend({ input: questionInput }),
 		false,
 		({ scope, questionId, input }, context) =>
@@ -358,7 +359,7 @@ export function createTaskMcp(
 	);
 	agent(
 		"session_tasks_question_manage",
-		"Edit a pending question, remove a question from the active view, or restore a removed question when authorized. Read session_tasks_question_get first and pass its lifecycle and revision (0 when omitted). An edit takes the complete revised question and leaves it pending. To save the user’s explicit decision and mark it validated, use session_tasks_question_record_chat with kind validate or session_tasks_question_answer_batch for a group sharing one choice. A recorded choice's label and position stay fixed. Removing preserves its history and answer; it never withdraws the user's decision. Use archive to remove, restore to retrieve, or reopen before editing a closed question. Use cancel when the user withdraws the need for an answer. Cancel and reopen require a fresh eventId reused on retry.",
+		`Edit a pending question, remove a question from the active view, or restore a removed question when authorized. Read session_tasks_question_get first and pass its lifecycle and revision (0 when omitted). An edit takes the complete revised question and leaves it pending. To save the user’s explicit decision and mark it validated, use session_tasks_question_record_chat with kind validate or session_tasks_question_answer_batch for a group sharing one choice. A recorded choice's label and position stay fixed. Removing preserves its history and answer; it never withdraws the user's decision. Use archive to remove, restore to retrieve, or reopen before editing a closed question. Use cancel when the user withdraws the need for an answer. Cancel and reopen require a fresh eventId reused on retry. For edits, apply this rule. ${questionDecisionRule}`,
 		question.extend({
 			revision: questionPosition.default(0),
 			lifecycle: questionPosition,
